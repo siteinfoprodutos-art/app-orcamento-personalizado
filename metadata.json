@@ -1,0 +1,6 @@
+{
+  "name": "OrçaObra — Gestão de Orçamentos",
+  "description": "Aplicativo mobile-first para gestão de orçamentos de serviços residenciais com cálculo automático de pintura, geração de PDF, link público e aprovação em tempo real.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

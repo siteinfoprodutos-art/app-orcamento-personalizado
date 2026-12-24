@@ -1,0 +1,802 @@
+import type {Session} from '@supabase/supabase-js';
+import {
+  Bell,
+  Briefcase,
+  CheckCheck,
+  CheckCircle2,
+  ClipboardList,
+  FilePlus2,
+  Home,
+  User,
+  X,
+  XCircle,
+} from 'lucide-react';
+import {AnimatePresence, motion} from 'motion/react';
+import {useCallback, useEffect, useMemo, useState} from 'react';
+import {AuthScreen} from './components/AuthScreen';
+import {ConfigMissingView} from './components/ConfigMissingView';
+import {DashboardView} from './components/DashboardView';
+import {OrcamentoDetalheModal} from './components/OrcamentoDetalheModal';
+import {OrcamentoFormView} from './components/OrcamentoFormView';
+import {OrcamentosListView} from './components/OrcamentosListView';
+import {PerfilView} from './components/PerfilView';
+import {PublicOrcamentoPage} from './components/PublicOrcamentoPage';
+import {AppBootstrapSkeleton} from './components/Skeletons';
+import {formatDateTimeBR} from './lib/format';
+import {getSupabase, loadSupabaseRuntimeConfig} from './lib/supabase';
+import type {
+  Categoria,
+  ItemOrcamento,
+  Notificacao,
+  Orcamento,
+  Perfil,
+  ResponsavelMateriais,
+} from './types/orcamento';
+
+type AbaApp = 'inicio' | 'orcamentos' | 'novo' | 'perfil';
+
+function extrairTokenPublicoDaUrl(): string | null {
+  const match = window.location.pathname.match(/^\/orcamento\/([^/]+)\/?$/);
+  if (match && match[1]) {
+    return decodeURIComponent(match[1]);
+  }
+  return null;
+}
+
+export default function App() {
+  const [tokenPublico] = useState<string | null>(() => extrairTokenPublicoDaUrl());
+  const [inicializando, setInicializando] = useState(true);
+  const [configurado, setConfigurado] = useState(false);
+  const [session, setSession] = useState<Session | null>(null);
+  const [aba, setAba] = useState<AbaApp>('inicio');
+
+  const [perfil, setPerfil] = useState<Perfil | null>(null);
+  const [categorias, setCategorias] = useState<Categoria[]>([]);
+  const [orcamentos, setOrcamentos] = useState<Orcamento[]>([]);
+  const [notificacoes, setNotificacoes] = useState<Notificacao[]>([]);
+  const [carregandoDados, setCarregandoDados] = useState(false);
+  const [orcamentoAberto, setOrcamentoAberto] = useState<Orcamento | null>(null);
+  const [orcamentoParaDuplicar, setOrcamentoParaDuplicar] = useState<Orcamento | null>(null);
+  const [notificacoesAbertas, setNotificacoesAbertas] = useState(false);
+  const [toastNotif, setToastNotif] = useState<Notificacao | null>(null);
+
+  useEffect(() => {
+    let ativo = true;
+    let unsubscribe: (() => void) | undefined;
+
+    (async () => {
+      try {
+        const config = await loadSupabaseRuntimeConfig();
+        if (!ativo) return;
+
+        setConfigurado(config.configured);
+        if (!config.configured) {
+          setInicializando(false);
+          return;
+        }
+
+        if (tokenPublico) {
+          setInicializando(false);
+          return;
+        }
+
+        const supabase = getSupabase();
+        const {data} = await supabase.auth.getSession();
+        if (!ativo) return;
+        setSession(data.session);
+
+        const {data: listener} = supabase.auth.onAuthStateChange((_event, nextSession) => {
+          setSession(nextSession);
+        });
+        unsubscribe = () => listener.subscription.unsubscribe();
+      } finally {
+        if (ativo) setInicializando(false);
+      }
+    })();
+
+    return () => {
+      ativo = false;
+      if (unsubscribe) unsubscribe();
+    };
+  }, [tokenPublico]);
+
+  const carregarDadosProfissional = useCallback(
+    async (userId: string, userMeta?: Record<string, unknown>) => {
+      setCarregandoDados(true);
+      try {
+        const supabase = getSupabase();
+
+        const [categoriasRes, perfilRes, orcamentosRes, notifRes] = await Promise.all([
+          supabase.from('categorias').select('id, nome, icone, campos').order('nome'),
+          supabase.from('perfis').select('*').eq('id', userId).maybeSingle(),
+          supabase
+            .from('orcamentos')
+            .select('*, itens_orcamento(*)')
+            .eq('profissional_id', userId)
+            .order('criado_em', {ascending: false}),
+          supabase
+            .from('notificacoes')
+            .select('*')
+            .eq('profissional_id', userId)
+            .order('criado_em', {ascending: false})
+            .limit(30),
+        ]);
+
+        if (categoriasRes.data) {
+          setCategorias(categoriasRes.data as Categoria[]);
+        }
+
+        if (perfilRes.data) {
+          setPerfil(perfilRes.data as Perfil);
+        } else if (userMeta && (userMeta.nome_empresa || userMeta.documento || userMeta.telefone)) {
+          const {data: criado} = await supabase
+            .from('perfis')
+            .upsert(
+              {
+                id: userId,
+                nome_empresa: String(userMeta.nome_empresa || 'Meu Negócio'),
+                documento: String(userMeta.documento || 'Não informado'),
+                telefone: String(userMeta.telefone || 'Não informado'),
+                categorias_habilitadas: [],
+              },
+              {onConflict: 'id'},
+            )
+            .select()
+            .single();
+          if (criado) setPerfil(criado as Perfil);
+        } else {
+          setPerfil(null);
+        }
+
+        if (orcamentosRes.data) {
+          setOrcamentos(orcamentosRes.data as Orcamento[]);
+        }
+        if (notifRes.data) {
+          setNotificacoes(notifRes.data as Notificacao[]);
+        }
+      } finally {
+        setCarregandoDados(false);
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!session?.user || tokenPublico) return;
+    carregarDadosProfissional(session.user.id, session.user.user_metadata);
+  }, [session?.user, tokenPublico, carregarDadosProfissional]);
+
+  useEffect(() => {
+    if (!session?.user || tokenPublico || !configurado) return;
+    const supabase = getSupabase();
+    const userId = session.user.id;
+
+    const channel = supabase
+      .channel(`pro-realtime-${userId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'notificacoes',
+          filter: `profissional_id=eq.${userId}`,
+        },
+        (payload) => {
+          const nova = payload.new as Notificacao;
+          setNotificacoes((prev) => [nova, ...prev.filter((n) => n.id !== nova.id)]);
+          setToastNotif(nova);
+          setTimeout(() => {
+            setToastNotif((curr) => (curr?.id === nova.id ? null : curr));
+          }, 6000);
+        },
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'orcamentos',
+          filter: `profissional_id=eq.${userId}`,
+        },
+        (payload) => {
+          const atualizado = payload.new as Orcamento;
+          setOrcamentos((prev) =>
+            prev.map((o) =>
+              o.id === atualizado.id
+                ? {...o, ...atualizado, itens_orcamento: o.itens_orcamento}
+                : o,
+            ),
+          );
+          setOrcamentoAberto((curr) =>
+            curr?.id === atualizado.id
+              ? {...curr, ...atualizado, itens_orcamento: curr.itens_orcamento}
+              : curr,
+          );
+        },
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [session?.user, tokenPublico, configurado]);
+
+  const naoLidasCount = useMemo(
+    () => notificacoes.filter((n) => !n.lida).length,
+    [notificacoes],
+  );
+
+  const handleOrcamentoSalvo = (novoOrcamento: Orcamento, itens: ItemOrcamento[]) => {
+    const completo: Orcamento = {...novoOrcamento, itens_orcamento: itens};
+    setOrcamentos((prev) => [completo, ...prev]);
+    setOrcamentoParaDuplicar(null);
+    setAba('orcamentos');
+    setOrcamentoAberto(completo);
+  };
+
+  const handleDuplicarOrcamento = (orcamento: Orcamento) => {
+    setOrcamentoParaDuplicar(orcamento);
+    setAba('novo');
+  };
+
+  const handleExcluirOrcamento = async (orcamentoId: string) => {
+    const supabase = getSupabase();
+    const {error} = await supabase.from('orcamentos').delete().eq('id', orcamentoId);
+    if (!error) {
+      setOrcamentos((prev) => prev.filter((o) => o.id !== orcamentoId));
+      if (orcamentoAberto?.id === orcamentoId) setOrcamentoAberto(null);
+    }
+  };
+
+  const handleAtualizarResponsavelMateriais = async (
+    orcamentoId: string,
+    responsavel: ResponsavelMateriais,
+  ) => {
+    const supabase = getSupabase();
+    const {error} = await supabase
+      .from('orcamentos')
+      .update({responsavel_materiais: responsavel})
+      .eq('id', orcamentoId);
+
+    if (!error) {
+      setOrcamentos((prev) =>
+        prev.map((o) =>
+          o.id === orcamentoId ? {...o, responsavel_materiais: responsavel} : o,
+        ),
+      );
+      setOrcamentoAberto((curr) =>
+        curr?.id === orcamentoId ? {...curr, responsavel_materiais: responsavel} : curr,
+      );
+    }
+  };
+
+  const handleAlternarMostrarPrecosMateriais = async (
+    orcamentoId: string,
+    mostrar: boolean,
+  ) => {
+    const supabase = getSupabase();
+    const {error} = await supabase
+      .from('orcamentos')
+      .update({mostrar_precos_materiais: mostrar})
+      .eq('id', orcamentoId);
+
+    if (!error) {
+      setOrcamentos((prev) =>
+        prev.map((o) =>
+          o.id === orcamentoId ? {...o, mostrar_precos_materiais: mostrar} : o,
+        ),
+      );
+      setOrcamentoAberto((curr) =>
+        curr?.id === orcamentoId ? {...curr, mostrar_precos_materiais: mostrar} : curr,
+      );
+    }
+  };
+
+  const handleMarcarNotificacaoLida = async (id: string) => {
+    const supabase = getSupabase();
+    await supabase.from('notificacoes').update({lida: true}).eq('id', id);
+    setNotificacoes((prev) => prev.map((n) => (n.id === id ? {...n, lida: true} : n)));
+  };
+
+  const handleMarcarTodasLidas = async () => {
+    if (!session?.user) return;
+    const supabase = getSupabase();
+    await supabase
+      .from('notificacoes')
+      .update({lida: true})
+      .eq('profissional_id', session.user.id)
+      .eq('lida', false);
+    setNotificacoes((prev) => prev.map((n) => ({...n, lida: true})));
+  };
+
+  const handleAbrirNotificacao = async (notif: Notificacao) => {
+    if (!notif.lida) {
+      void handleMarcarNotificacaoLida(notif.id);
+    }
+    const alvo = orcamentos.find((o) => o.id === notif.orcamento_id);
+    if (alvo) {
+      setNotificacoesAbertas(false);
+      setOrcamentoAberto(alvo);
+    }
+  };
+
+  const handleLogout = async () => {
+    const supabase = getSupabase();
+    await supabase.auth.signOut();
+    setSession(null);
+    setPerfil(null);
+    setOrcamentos([]);
+    setNotificacoes([]);
+  };
+
+  if (inicializando) {
+    return <AppBootstrapSkeleton />;
+  }
+
+  if (!configurado) {
+    return <ConfigMissingView />;
+  }
+
+  if (tokenPublico) {
+    return <PublicOrcamentoPage token={tokenPublico} />;
+  }
+
+  if (!session?.user) {
+    return (
+      <AuthScreen
+        onSuccess={async () => {
+          const supabase = getSupabase();
+          const {data} = await supabase.auth.getSession();
+          setSession(data.session);
+        }}
+      />
+    );
+  }
+
+  const perfilIncompleto =
+    !perfil || !(perfil.categorias_habilitadas && perfil.categorias_habilitadas.length > 0);
+
+  return (
+    <div className="min-h-screen bg-[#F8F9FB] dark:bg-[#0B0F17] flex flex-col md:flex-row">
+      {/* Toast em tempo real */}
+      <AnimatePresence>
+        {toastNotif && (
+          <motion.div
+            initial={{opacity: 0, y: -16, scale: 0.97}}
+            animate={{opacity: 1, y: 0, scale: 1}}
+            exit={{opacity: 0, y: -12, scale: 0.97}}
+            transition={{duration: 0.2}}
+            className="fixed top-4 right-4 left-4 sm:left-auto sm:w-96 z-50 bg-[#111827] dark:bg-slate-900 border border-slate-800 text-white rounded-2xl p-4 shadow-xl flex items-start gap-3"
+          >
+            {toastNotif.tipo === 'aprovado' ? (
+              <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
+            ) : (
+              <XCircle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
+            )}
+            <div className="flex-1 min-w-0">
+              <div className="text-xs font-semibold text-teal-300">Resposta recebida agora</div>
+              <p className="text-sm font-medium mt-0.5">{toastNotif.mensagem}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setToastNotif(null)}
+              className="text-xs text-slate-400 hover:text-white cursor-pointer"
+            >
+              Fechar
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Barra lateral Desktop */}
+      <aside className="hidden md:flex md:w-64 md:flex-col md:fixed md:inset-y-0 bg-white dark:bg-[#131924] border-r border-slate-200 dark:border-slate-800 px-4 py-6 justify-between">
+        <div className="space-y-6">
+          <div className="flex items-center justify-between gap-2 px-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-teal-700 dark:bg-teal-600 text-white flex items-center justify-center shrink-0">
+                <Briefcase className="w-5 h-5" />
+              </div>
+              <span className="text-xl font-bold text-[#111827] dark:text-slate-100 tracking-tight whitespace-nowrap">
+                OrçaObra
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setNotificacoesAbertas(true)}
+              aria-label={`Notificações${naoLidasCount > 0 ? `, ${naoLidasCount} não lidas` : ''}`}
+              className={`relative min-h-[42px] min-w-[42px] rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
+                naoLidasCount > 0
+                  ? 'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300'
+                  : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Bell className="w-5 h-5" />
+              {naoLidasCount > 0 && (
+                <span className="absolute -top-1 -right-1 min-w-[20px] h-5 px-1 rounded-full bg-teal-700 dark:bg-teal-500 text-white text-[11px] font-bold tabular-nums flex items-center justify-center">
+                  {naoLidasCount > 9 ? '9+' : naoLidasCount}
+                </span>
+              )}
+            </button>
+          </div>
+
+          <nav className="space-y-1.5" aria-label="Menu principal">
+            <button
+              type="button"
+              onClick={() => setAba('inicio')}
+              className={`w-full min-h-[48px] px-3.5 rounded-xl text-sm font-semibold flex items-center gap-3 transition-colors cursor-pointer whitespace-nowrap ${
+                aba === 'inicio'
+                  ? 'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <Home className="w-4 h-4 shrink-0" />
+              <span>Início</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setAba('orcamentos')}
+              className={`w-full min-h-[48px] px-3.5 rounded-xl text-sm font-semibold flex items-center justify-between gap-3 transition-colors cursor-pointer whitespace-nowrap ${
+                aba === 'orcamentos'
+                  ? 'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <span className="flex items-center gap-3">
+                <ClipboardList className="w-4 h-4 shrink-0" />
+                <span>Orçamentos</span>
+              </span>
+              {orcamentos.length > 0 && (
+                <span className="text-xs font-semibold tabular-nums text-slate-400 dark:text-slate-500">
+                  {orcamentos.length}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setOrcamentoParaDuplicar(null);
+                setAba('novo');
+              }}
+              className={`w-full min-h-[48px] px-3.5 rounded-xl text-sm font-semibold flex items-center gap-3 transition-colors cursor-pointer whitespace-nowrap ${
+                aba === 'novo'
+                  ? 'bg-teal-700 dark:bg-teal-600 text-white'
+                  : 'bg-teal-700/10 dark:bg-teal-900/30 text-teal-800 dark:text-teal-300 hover:bg-teal-700/15 dark:hover:bg-teal-900/50'
+              }`}
+            >
+              <FilePlus2 className="w-4 h-4 shrink-0" />
+              <span>Novo orçamento</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setAba('perfil')}
+              className={`w-full min-h-[48px] px-3.5 rounded-xl text-sm font-semibold flex items-center gap-3 transition-colors cursor-pointer whitespace-nowrap ${
+                aba === 'perfil'
+                  ? 'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <User className="w-4 h-4 shrink-0" />
+              <span>Perfil</span>
+            </button>
+          </nav>
+        </div>
+
+        <div className="px-2 pt-4 border-t border-slate-200 dark:border-slate-800">
+          <div className="text-xs font-semibold text-[#111827] dark:text-slate-100 truncate">
+            {perfil?.nome_empresa || 'Complete seu perfil'}
+          </div>
+          <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
+            {session.user.email}
+          </div>
+        </div>
+      </aside>
+
+      {/* Cabeçalho Mobile compacto com sino de notificações */}
+      <header className="md:hidden sticky top-0 z-30 h-14 bg-white/95 dark:bg-[#131924]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-4 flex items-center justify-between">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-8 h-8 rounded-xl bg-teal-700 dark:bg-teal-600 text-white flex items-center justify-center shrink-0">
+            <Briefcase className="w-4 h-4" />
+          </div>
+          <span className="text-lg font-bold text-[#111827] dark:text-slate-100 tracking-tight whitespace-nowrap truncate">
+            {perfil?.nome_empresa || 'OrçaObra'}
+          </span>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setNotificacoesAbertas(true)}
+          aria-label={`Abrir notificações${naoLidasCount > 0 ? `, ${naoLidasCount} não lidas` : ''}`}
+          className={`relative min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
+            naoLidasCount > 0
+              ? 'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300'
+              : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+          }`}
+        >
+          <Bell className="w-5 h-5" />
+          {naoLidasCount > 0 && (
+            <span className="absolute top-1 right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-teal-700 dark:bg-teal-500 text-white text-[10px] font-bold tabular-nums flex items-center justify-center">
+              {naoLidasCount > 9 ? '9+' : naoLidasCount}
+            </span>
+          )}
+        </button>
+      </header>
+
+      <main className={`flex-1 md:pl-64 ${aba === 'novo' ? 'pb-8' : 'pb-24 md:pb-10'}`}>
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
+          {!carregandoDados && perfilIncompleto && aba !== 'perfil' && (
+            <div className="mb-6 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="text-sm text-amber-900 dark:text-amber-200">
+                <strong>Complete seu perfil profissional:</strong> informe seus dados e marque quais
+                categorias de serviço você atende.
+              </div>
+              <button
+                type="button"
+                onClick={() => setAba('perfil')}
+                className="min-h-[48px] px-4 rounded-xl bg-amber-900 dark:bg-amber-600 hover:bg-amber-950 dark:hover:bg-amber-500 text-white text-xs sm:text-sm font-semibold cursor-pointer whitespace-nowrap self-start sm:self-auto"
+              >
+                Configurar perfil
+              </button>
+            </div>
+          )}
+
+          {aba === 'inicio' && (
+            <DashboardView
+              perfil={perfil}
+              orcamentos={orcamentos}
+              categorias={categorias}
+              notificacoes={notificacoes}
+              carregando={carregandoDados}
+              onNovoOrcamento={() => {
+                setOrcamentoParaDuplicar(null);
+                setAba('novo');
+              }}
+              onVerTodosOrcamentos={() => setAba('orcamentos')}
+              onAbrirOrcamento={(orc) => setOrcamentoAberto(orc)}
+              onDuplicarOrcamento={handleDuplicarOrcamento}
+              onExcluirOrcamento={handleExcluirOrcamento}
+              onAtualizarResponsavelMateriais={handleAtualizarResponsavelMateriais}
+              onMarcarNotificacaoLida={handleMarcarNotificacaoLida}
+              onMarcarTodasLidas={handleMarcarTodasLidas}
+            />
+          )}
+
+          {aba === 'orcamentos' && (
+            <OrcamentosListView
+              orcamentos={orcamentos}
+              perfil={perfil}
+              categorias={categorias}
+              carregando={carregandoDados}
+              onNovoOrcamento={() => {
+                setOrcamentoParaDuplicar(null);
+                setAba('novo');
+              }}
+              onAbrirOrcamento={(orc) => setOrcamentoAberto(orc)}
+              onDuplicarOrcamento={handleDuplicarOrcamento}
+              onExcluirOrcamento={handleExcluirOrcamento}
+              onAtualizarResponsavelMateriais={handleAtualizarResponsavelMateriais}
+            />
+          )}
+
+          {aba === 'novo' && (
+            <OrcamentoFormView
+              userId={session.user.id}
+              perfil={perfil}
+              categorias={categorias}
+              orcamentosExistentes={orcamentos}
+              orcamentoInicialParaDuplicar={orcamentoParaDuplicar}
+              onLimparDuplicacao={() => setOrcamentoParaDuplicar(null)}
+              onVoltar={() => {
+                setOrcamentoParaDuplicar(null);
+                setAba('inicio');
+              }}
+              onIrParaPerfil={() => setAba('perfil')}
+              onOrcamentoSalvo={handleOrcamentoSalvo}
+            />
+          )}
+
+          {aba === 'perfil' && (
+            <PerfilView
+              userId={session.user.id}
+              userEmail={session.user.email || ''}
+              perfil={perfil}
+              categorias={categorias}
+              onPerfilAtualizado={(novoPerfil) => setPerfil(novoPerfil)}
+              onLogout={handleLogout}
+            />
+          )}
+        </div>
+      </main>
+
+      {/* Navegação Inferior Fixa Mobile com 4 abas: Início, Orçamentos, Novo (destaque), Perfil */}
+      {aba !== 'novo' && (
+        <nav
+          aria-label="Navegação inferior"
+          className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 dark:bg-[#131924]/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 px-2 pt-1.5 pb-safe shadow-[0_-4px_20px_rgba(15,23,42,0.06)]"
+        >
+          <div className="grid grid-cols-4 items-center h-16 max-w-lg mx-auto">
+            <button
+              type="button"
+              onClick={() => setAba('inicio')}
+              className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors ${
+                aba === 'inicio'
+                  ? 'text-teal-700 dark:text-teal-400'
+                  : 'text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              <Home className="w-5 h-5" />
+              <span className="text-[11px] font-semibold">Início</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setAba('orcamentos')}
+              className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors ${
+                aba === 'orcamentos'
+                  ? 'text-teal-700 dark:text-teal-400'
+                  : 'text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              <ClipboardList className="w-5 h-5" />
+              <span className="text-[11px] font-semibold">Orçamentos</span>
+            </button>
+
+            <div className="flex items-center justify-center px-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setOrcamentoParaDuplicar(null);
+                  setAba('novo');
+                }}
+                aria-label="Criar novo orçamento"
+                className="w-full min-h-[48px] px-3 rounded-2xl bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 text-white shadow-md flex items-center justify-center gap-1.5 cursor-pointer transition-transform active:scale-95"
+              >
+                <FilePlus2 className="w-5 h-5 shrink-0" />
+                <span className="text-xs font-bold">Novo</span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setAba('perfil')}
+              className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors ${
+                aba === 'perfil'
+                  ? 'text-teal-700 dark:text-teal-400'
+                  : 'text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              <User className="w-5 h-5" />
+              <span className="text-[11px] font-semibold">Perfil</span>
+            </button>
+          </div>
+        </nav>
+      )}
+
+      {/* Drawer / Popover do Sino de Notificações */}
+      <AnimatePresence>
+        {notificacoesAbertas && (
+          <div
+            className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex justify-end"
+            onClick={() => setNotificacoesAbertas(false)}
+          >
+            <motion.aside
+              initial={{x: '100%'}}
+              animate={{x: 0}}
+              exit={{x: '100%'}}
+              transition={{duration: 0.22, ease: 'easeOut'}}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md h-full bg-white dark:bg-[#131924] border-l border-slate-200 dark:border-slate-800 flex flex-col shadow-2xl"
+              aria-label="Central de notificações"
+            >
+              <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-lg font-bold text-[#111827] dark:text-slate-100">
+                    Notificações
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Respostas de clientes em tempo real
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setNotificacoesAbertas(false)}
+                  aria-label="Fechar notificações"
+                  className="min-h-[44px] min-w-[44px] rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-400 flex items-center justify-center cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {naoLidasCount > 0 && (
+                <div className="px-5 py-2.5 border-b border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={handleMarcarTodasLidas}
+                    className="min-h-[38px] px-3 rounded-xl text-xs font-semibold text-teal-700 dark:text-teal-400 hover:bg-teal-50 dark:hover:bg-teal-950/50 inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <CheckCheck className="w-4 h-4" />
+                    <span>Marcar todas como lidas</span>
+                  </button>
+                </div>
+              )}
+
+              <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                {notificacoes.length === 0 ? (
+                  <div className="p-8 text-center">
+                    <Bell className="w-9 h-9 text-slate-300 dark:text-slate-700 mx-auto mb-3" />
+                    <h3 className="text-base font-semibold text-[#111827] dark:text-slate-100">
+                      Nenhuma notificação ainda
+                    </h3>
+                    <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+                      Quando um cliente aprovar ou recusar um orçamento pelo link público, você verá
+                      aqui instantaneamente.
+                    </p>
+                  </div>
+                ) : (
+                  notificacoes.map((n) => (
+                    <div
+                      key={n.id}
+                      onClick={() => handleAbrirNotificacao(n)}
+                      className={`p-4 sm:p-5 flex items-start justify-between gap-3 cursor-pointer transition-colors hover:bg-slate-50 dark:hover:bg-slate-900/60 ${
+                        n.lida
+                          ? 'bg-white dark:bg-[#131924]'
+                          : 'bg-teal-50/60 dark:bg-teal-950/30'
+                      }`}
+                    >
+                      <div className="flex items-start gap-3 min-w-0">
+                        {n.tipo === 'aprovado' ? (
+                          <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                        ) : (
+                          <XCircle className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+                        )}
+                        <div className="min-w-0">
+                          <p className="text-sm font-medium text-[#111827] dark:text-slate-100">
+                            {n.mensagem}
+                          </p>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                            {formatDateTimeBR(n.criado_em)}
+                          </p>
+                        </div>
+                      </div>
+                      {!n.lida && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleMarcarNotificacaoLida(n.id);
+                          }}
+                          className="text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline shrink-0 cursor-pointer"
+                        >
+                          Lida
+                        </button>
+                      )}
+                    </div>
+                  ))
+                )}
+              </div>
+            </motion.aside>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Modal de Detalhes / PDF / WhatsApp */}
+      <AnimatePresence>
+        {orcamentoAberto && (
+          <OrcamentoDetalheModal
+            orcamento={orcamentoAberto}
+            itens={orcamentoAberto.itens_orcamento || []}
+            perfil={perfil}
+            categorias={categorias}
+            onClose={() => setOrcamentoAberto(null)}
+            onDuplicarOrcamento={handleDuplicarOrcamento}
+            onAtualizarResponsavelMateriais={handleAtualizarResponsavelMateriais}
+            onAlternarMostrarPrecosMateriais={handleAlternarMostrarPrecosMateriais}
+          />
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
