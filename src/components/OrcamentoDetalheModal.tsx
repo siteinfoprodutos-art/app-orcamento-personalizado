@@ -29,6 +29,7 @@ import {
   formatCurrency,
   formatDateTimeBR,
   formatItemCalculo,
+  formatNumeroOrcamento,
   formatQuoteCode,
   formatSubtotalMateriais,
   formatValidityDateBR,
@@ -174,19 +175,21 @@ export function OrcamentoDetalheModal({
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
               <span className="font-mono font-semibold text-teal-700 dark:text-teal-400">
-                {formatQuoteCode(orcamento.id)}
+                {typeof orcamento.numero === 'number' && orcamento.numero > 0
+                  ? `#${formatNumeroOrcamento(orcamento.numero)}`
+                  : formatQuoteCode(orcamento.id)}
               </span>
               <span aria-hidden="true">·</span>
               <span>{categoriaNomeResumo}</span>
               <span aria-hidden="true">·</span>
-              <span>{formatDateTimeBR(orcamento.criado_em)}</span>
+              <span>{formatDateTimeBR(orcamento.created_at)}</span>
             </div>
             <h2 className="text-xl font-bold text-[#111827] dark:text-slate-100 truncate mt-0.5">
               {orcamento.cliente_nome}
             </h2>
             <p className="text-sm text-slate-600 dark:text-slate-400 tabular-nums">
               {orcamento.cliente_telefone} · Válido até{' '}
-              {formatValidityDateBR(orcamento.criado_em, validadeDias)} ({validadeDias}{' '}
+              {formatValidityDateBR(orcamento.created_at, validadeDias)} ({validadeDias}{' '}
               {validadeDias === 1 ? 'dia' : 'dias'})
             </p>
           </div>

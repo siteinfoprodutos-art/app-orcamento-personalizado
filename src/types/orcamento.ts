@@ -135,7 +135,7 @@ export interface Orcamento {
   total: number;
   observacoes: string | null;
   respondido_em: string | null;
-  criado_em: string;
+  created_at: string;
   atualizado_em: string;
   itens_orcamento?: ItemOrcamento[];
 }
@@ -162,7 +162,7 @@ export interface OrcamentoPublico {
   total: number;
   observacoes: string | null;
   respondido_em: string | null;
-  criado_em: string;
+  created_at: string;
   perfil: {
     nome_empresa: string;
     documento: string;

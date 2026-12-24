@@ -288,7 +288,7 @@ export function converterRascunhoLocalParaOrcamento(local: LocalDraftSnapshot): 
     total: local.total,
     observacoes: local.observacoes || null,
     respondido_em: null,
-    criado_em: local.updatedAtIso,
+    created_at: local.updatedAtIso,
     atualizado_em: local.updatedAtIso,
     itens_orcamento: itens,
   };
@@ -329,8 +329,8 @@ export function selecionarRascunhoMaisRecente(
   const rascunhosDb = todosOrcamentos
     .filter((o) => o.status === 'rascunho')
     .sort((a, b) => {
-      const tb = parseTimestampMs(b.atualizado_em || b.criado_em);
-      const ta = parseTimestampMs(a.atualizado_em || a.criado_em);
+      const tb = parseTimestampMs(b.atualizado_em || b.created_at);
+      const ta = parseTimestampMs(a.atualizado_em || a.created_at);
       return tb - ta;
     });
 
@@ -352,7 +352,7 @@ export function selecionarRascunhoMaisRecente(
     return {
       origem: 'db',
       orcamento: dbMaisRecente,
-      updatedAtIso: dbMaisRecente.atualizado_em || dbMaisRecente.criado_em,
+      updatedAtIso: dbMaisRecente.atualizado_em || dbMaisRecente.created_at,
       hasLocalNewer: false,
       dbDraftId: dbMaisRecente.id,
     };
@@ -367,7 +367,7 @@ export function selecionarRascunhoMaisRecente(
   const dbComparar = dbMatchPorId || dbObj;
 
   const localMs = parseTimestampMs(localObj.updatedAtIso);
-  const dbMs = parseTimestampMs(dbComparar.atualizado_em || dbComparar.criado_em);
+  const dbMs = parseTimestampMs(dbComparar.atualizado_em || dbComparar.created_at);
 
   if (localMs >= dbMs) {
     const orcLocal = converterRascunhoLocalParaOrcamento(localObj);
@@ -388,7 +388,7 @@ export function selecionarRascunhoMaisRecente(
   return {
     origem: 'db',
     orcamento: dbComparar,
-    updatedAtIso: dbComparar.atualizado_em || dbComparar.criado_em,
+    updatedAtIso: dbComparar.atualizado_em || dbComparar.created_at,
     hasLocalNewer: false,
     dbDraftId: dbComparar.id,
   };

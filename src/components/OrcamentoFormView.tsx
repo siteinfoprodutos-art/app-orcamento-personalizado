@@ -3847,7 +3847,7 @@ export function OrcamentoFormView({
           total: snap.totalGeral,
           observacoes: observacoes.trim() || null,
           respondido_em: null,
-          criado_em: rascunhoInicial?.criado_em || new Date().toISOString(),
+          created_at: rascunhoInicial?.created_at || new Date().toISOString(),
           atualizado_em: new Date().toISOString(),
           itens_orcamento: todosItensPreview,
         };

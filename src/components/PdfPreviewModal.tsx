@@ -523,11 +523,11 @@ export function PdfPreviewModal({
                           {temNumeroReal ? `ORÇAMENTO Nº ${numStr}` : `ORÇAMENTO ${numStr}`}
                         </div>
                         <div className="text-[11px] text-slate-600 mt-0.5">
-                          Emissão: {formatDateBR(orcamento.criado_em)}
+                          Emissão: {formatDateBR(orcamento.created_at)}
                         </div>
                         {validadeDias && (
                           <div className="text-[11px] text-slate-600">
-                            Validade: {formatValidityDateBR(orcamento.criado_em, validadeDias)} (
+                            Validade: {formatValidityDateBR(orcamento.created_at, validadeDias)} (
                             {validadeDias} {validadeDias === 1 ? 'dia' : 'dias'})
                           </div>
                         )}

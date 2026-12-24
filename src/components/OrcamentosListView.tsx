@@ -26,6 +26,7 @@ import {
   buildWhatsAppUrl,
   formatCurrency,
   formatDateBR,
+  formatNumeroOrcamento,
   formatQuoteCode,
 } from '../lib/format';
 import {getCachedRuntimeConfig} from '../lib/supabase';
@@ -166,12 +167,14 @@ export function OrcamentoCard({
         <div className="min-w-0 space-y-1.5">
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
             <span className="font-mono font-semibold text-slate-700 dark:text-slate-300">
-              {formatQuoteCode(orcamento.id)}
+              {typeof orcamento.numero === 'number' && orcamento.numero > 0
+                ? `#${formatNumeroOrcamento(orcamento.numero)}`
+                : formatQuoteCode(orcamento.id)}
             </span>
             <span aria-hidden="true">·</span>
             <span>{nomeCategoria}</span>
             <span aria-hidden="true">·</span>
-            <span>{formatDateBR(orcamento.criado_em)}</span>
+            <span>{formatDateBR(orcamento.created_at)}</span>
             <span
               className={`inline-flex items-center gap-1 font-semibold px-2 py-0.5 rounded-lg border ${statusConfig.surfaceClass} ${statusConfig.textClass}`}
             >
@@ -408,6 +411,8 @@ interface OrcamentosListViewProps {
   categorias: Categoria[];
   formasPagamento?: FormaPagamento[];
   carregando: boolean;
+  erro?: string | null;
+  onTentarNovamente?: () => void;
   filtroInicial?: 'todos' | StatusOrcamento;
   onNovoOrcamento: () => void;
   onAbrirOrcamento: (orcamento: Orcamento) => void;
@@ -430,6 +435,8 @@ export function OrcamentosListView({
   categorias,
   formasPagamento = [],
   carregando,
+  erro,
+  onTentarNovamente,
   filtroInicial = 'todos',
   onNovoOrcamento,
   onAbrirOrcamento,
@@ -501,6 +508,27 @@ export function OrcamentosListView({
           <span>Novo orçamento</span>
         </button>
       </div>
+
+      {erro && (
+        <div className="bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/80 rounded-2xl p-6 text-center space-y-3">
+          <XCircle className="w-8 h-8 text-rose-600 dark:text-rose-400 mx-auto" />
+          <h2 className="text-base font-bold text-rose-900 dark:text-rose-200">
+            Erro ao carregar orçamentos
+          </h2>
+          <p className="text-xs font-mono text-rose-700 dark:text-rose-300 max-w-xl mx-auto bg-white/90 dark:bg-slate-900/90 p-3 rounded-xl border border-rose-200 dark:border-rose-900">
+            {erro}
+          </p>
+          {onTentarNovamente && (
+            <button
+              type="button"
+              onClick={onTentarNovamente}
+              className="min-h-[44px] px-5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer transition-colors"
+            >
+              Tentar novamente
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Filtros e Busca */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">

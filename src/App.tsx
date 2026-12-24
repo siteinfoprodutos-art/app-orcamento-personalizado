@@ -115,6 +115,7 @@ export default function App() {
   const [orcamentos, setOrcamentos] = useState<Orcamento[]>([]);
   const [notificacoes, setNotificacoes] = useState<Notificacao[]>([]);
   const [carregandoDados, setCarregandoDados] = useState(false);
+  const [erroOrcamentos, setErroOrcamentos] = useState<string | null>(null);
   const [orcamentoAberto, setOrcamentoAberto] = useState<Orcamento | null>(null);
   const [orcamentoParaDuplicar, setOrcamentoParaDuplicar] = useState<Orcamento | null>(null);
   const [rascunhoParaContinuar, setRascunhoParaContinuar] = useState<Orcamento | null>(null);
@@ -140,6 +141,7 @@ export default function App() {
     setFormasPagamento([]);
     setOrcamentos([]);
     setNotificacoes([]);
+    setErroOrcamentos(null);
     setOrcamentoAberto(null);
     setOrcamentoParaDuplicar(null);
     setRascunhoParaContinuar(null);
@@ -162,6 +164,101 @@ export default function App() {
       acao();
     },
     [aba],
+  );
+
+  const carregarDadosProfissional = useCallback(
+    async (userId: string, userMeta?: Record<string, unknown>) => {
+      setCarregandoDados(true);
+      try {
+        const supabase = getSupabase();
+
+        const [categoriasRes, perfilRes, orcamentosRes, notifRes, formasRes] = await Promise.all([
+          supabase.from('categorias').select('id, nome, icone, campos').order('nome'),
+          supabase.from('perfis').select('*').eq('id', userId).maybeSingle(),
+          supabase
+            .from('orcamentos')
+            .select('*, itens_orcamento(*)')
+            .eq('profissional_id', userId)
+            .order('created_at', {ascending: false}),
+          supabase
+            .from('notificacoes')
+            .select('*')
+            .eq('profissional_id', userId)
+            .order('criado_em', {ascending: false})
+            .limit(30),
+          supabase.from('formas_pagamento').select('*').eq('profissional_id', userId),
+        ]);
+
+        if (categoriasRes.data) {
+          setCategorias(categoriasRes.data as Categoria[]);
+        }
+
+        if (perfilRes.data) {
+          setPerfil(perfilRes.data as Perfil);
+        } else if (userMeta && (userMeta.nome_empresa || userMeta.documento || userMeta.telefone)) {
+          const catsMeta = Array.isArray(userMeta.categorias_habilitadas)
+            ? userMeta.categorias_habilitadas.map((c) => String(c))
+            : [];
+          const {data: criado} = await supabase
+            .from('perfis')
+            .upsert(
+              {
+                id: userId,
+                nome_empresa: String(userMeta.nome_empresa || 'Meu Negócio'),
+                documento: String(userMeta.documento || 'Não informado'),
+                telefone: String(userMeta.telefone || 'Não informado'),
+                categorias_habilitadas: catsMeta,
+              },
+              {onConflict: 'id'},
+            )
+            .select()
+            .single();
+          if (criado) setPerfil(criado as Perfil);
+        } else {
+          setPerfil(null);
+        }
+
+        if (orcamentosRes.error) {
+          setErroOrcamentos(orcamentosRes.error.message);
+          setOrcamentos([]);
+        } else {
+          setErroOrcamentos(null);
+          const normalizados = orcamentosRes.data
+            ? (orcamentosRes.data as Orcamento[]).map((o) => normalizarTotaisOrcamento(o))
+            : [];
+          setOrcamentos(normalizados);
+          if (promptRascunhoExibidoRef.current !== userId) {
+            promptRascunhoExibidoRef.current = userId;
+            const candidato = selecionarRascunhoMaisRecente(userId, normalizados);
+            if (candidato) {
+              setRascunhoRecuperavel(candidato);
+            }
+          }
+        }
+
+        if (notifRes.data) {
+          setNotificacoes(notifRes.data as Notificacao[]);
+        }
+        if (formasRes.data) {
+          setFormasPagamento(formasRes.data as FormaPagamento[]);
+        }
+      } finally {
+        setCarregandoDados(false);
+      }
+    },
+    [],
+  );
+
+  const handleMudarAba = useCallback(
+    (novaAba: AbaApp) => {
+      navegarComGuarda(() => {
+        setAba(novaAba);
+        if (novaAba === 'inicio' && session?.user?.id) {
+          void carregarDadosProfissional(session.user.id);
+        }
+      });
+    },
+    [navegarComGuarda, session?.user?.id, carregarDadosProfissional],
   );
 
   useEffect(() => {
@@ -220,83 +317,7 @@ export default function App() {
     };
   }, [tokenPublico, resetarEstadoLocal]);
 
-  const carregarDadosProfissional = useCallback(
-    async (userId: string, userMeta?: Record<string, unknown>) => {
-      setCarregandoDados(true);
-      try {
-        const supabase = getSupabase();
 
-        const [categoriasRes, perfilRes, orcamentosRes, notifRes, formasRes] = await Promise.all([
-          supabase.from('categorias').select('id, nome, icone, campos').order('nome'),
-          supabase.from('perfis').select('*').eq('id', userId).maybeSingle(),
-          supabase
-            .from('orcamentos')
-            .select('*, itens_orcamento(*)')
-            .eq('profissional_id', userId)
-            .order('criado_em', {ascending: false}),
-          supabase
-            .from('notificacoes')
-            .select('*')
-            .eq('profissional_id', userId)
-            .order('criado_em', {ascending: false})
-            .limit(30),
-          supabase.from('formas_pagamento').select('*').eq('profissional_id', userId),
-        ]);
-
-        if (categoriasRes.data) {
-          setCategorias(categoriasRes.data as Categoria[]);
-        }
-
-        if (perfilRes.data) {
-          setPerfil(perfilRes.data as Perfil);
-        } else if (userMeta && (userMeta.nome_empresa || userMeta.documento || userMeta.telefone)) {
-          const catsMeta = Array.isArray(userMeta.categorias_habilitadas)
-            ? userMeta.categorias_habilitadas.map((c) => String(c))
-            : [];
-          const {data: criado} = await supabase
-            .from('perfis')
-            .upsert(
-              {
-                id: userId,
-                nome_empresa: String(userMeta.nome_empresa || 'Meu Negócio'),
-                documento: String(userMeta.documento || 'Não informado'),
-                telefone: String(userMeta.telefone || 'Não informado'),
-                categorias_habilitadas: catsMeta,
-              },
-              {onConflict: 'id'},
-            )
-            .select()
-            .single();
-          if (criado) setPerfil(criado as Perfil);
-        } else {
-          setPerfil(null);
-        }
-
-        const normalizados = orcamentosRes.data
-          ? (orcamentosRes.data as Orcamento[]).map((o) => normalizarTotaisOrcamento(o))
-          : [];
-        if (orcamentosRes.data) {
-          setOrcamentos(normalizados);
-        }
-        if (promptRascunhoExibidoRef.current !== userId) {
-          promptRascunhoExibidoRef.current = userId;
-          const candidato = selecionarRascunhoMaisRecente(userId, normalizados);
-          if (candidato) {
-            setRascunhoRecuperavel(candidato);
-          }
-        }
-        if (notifRes.data) {
-          setNotificacoes(notifRes.data as Notificacao[]);
-        }
-        if (formasRes.data) {
-          setFormasPagamento(formasRes.data as FormaPagamento[]);
-        }
-      } finally {
-        setCarregandoDados(false);
-      }
-    },
-    [],
-  );
 
   useEffect(() => {
     if (!session?.user || tokenPublico) return;
@@ -313,42 +334,32 @@ export default function App() {
       .on(
         'postgres_changes',
         {
-          event: 'INSERT',
+          event: '*',
           schema: 'public',
           table: 'notificacoes',
           filter: `profissional_id=eq.${userId}`,
         },
         (payload) => {
-          const nova = payload.new as Notificacao;
-          setNotificacoes((prev) => [nova, ...prev.filter((n) => n.id !== nova.id)]);
-          setToastNotif(nova);
-          setTimeout(() => {
-            setToastNotif((curr) => (curr?.id === nova.id ? null : curr));
-          }, 6000);
+          if (payload.eventType === 'INSERT') {
+            const nova = payload.new as Notificacao;
+            setToastNotif(nova);
+            setTimeout(() => {
+              setToastNotif((curr) => (curr?.id === nova.id ? null : curr));
+            }, 6000);
+          }
+          void carregarDadosProfissional(userId);
         },
       )
       .on(
         'postgres_changes',
         {
-          event: 'UPDATE',
+          event: '*',
           schema: 'public',
           table: 'orcamentos',
           filter: `profissional_id=eq.${userId}`,
         },
-        (payload) => {
-          const atualizado = payload.new as Orcamento;
-          setOrcamentos((prev) =>
-            prev.map((o) =>
-              o.id === atualizado.id
-                ? {...o, ...atualizado, itens_orcamento: o.itens_orcamento}
-                : o,
-            ),
-          );
-          setOrcamentoAberto((curr) =>
-            curr?.id === atualizado.id
-              ? {...curr, ...atualizado, itens_orcamento: curr.itens_orcamento}
-              : curr,
-          );
+        () => {
+          void carregarDadosProfissional(userId);
         },
       )
       .subscribe();
@@ -356,7 +367,7 @@ export default function App() {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [session?.user, tokenPublico, configurado]);
+  }, [session?.user, tokenPublico, configurado, carregarDadosProfissional]);
 
   const naoLidasCount = useMemo(
     () => notificacoes.filter((n) => !n.lida).length,
@@ -437,10 +448,13 @@ export default function App() {
   const handleExcluirOrcamento = async (orcamentoId: string) => {
     const supabase = getSupabase();
     const {error} = await supabase.from('orcamentos').delete().eq('id', orcamentoId);
-    if (!error) {
-      setOrcamentos((prev) => prev.filter((o) => o.id !== orcamentoId));
-      if (orcamentoAberto?.id === orcamentoId) setOrcamentoAberto(null);
+    if (error) {
+      setErroOrcamentos(error.message);
+      return;
     }
+    setErroOrcamentos(null);
+    setOrcamentos((prev) => prev.filter((o) => o.id !== orcamentoId));
+    if (orcamentoAberto?.id === orcamentoId) setOrcamentoAberto(null);
   };
 
   const handleAtualizarResponsavelMateriais = async (
@@ -453,16 +467,19 @@ export default function App() {
       .update({responsavel_materiais: responsavel})
       .eq('id', orcamentoId);
 
-    if (!error) {
-      setOrcamentos((prev) =>
-        prev.map((o) =>
-          o.id === orcamentoId ? {...o, responsavel_materiais: responsavel} : o,
-        ),
-      );
-      setOrcamentoAberto((curr) =>
-        curr?.id === orcamentoId ? {...curr, responsavel_materiais: responsavel} : curr,
-      );
+    if (error) {
+      setErroOrcamentos(error.message);
+      return;
     }
+    setErroOrcamentos(null);
+    setOrcamentos((prev) =>
+      prev.map((o) =>
+        o.id === orcamentoId ? {...o, responsavel_materiais: responsavel} : o,
+      ),
+    );
+    setOrcamentoAberto((curr) =>
+      curr?.id === orcamentoId ? {...curr, responsavel_materiais: responsavel} : curr,
+    );
   };
 
   const handleAlternarMostrarPrecosMateriais = async (
@@ -475,16 +492,19 @@ export default function App() {
       .update({mostrar_precos_materiais: mostrar})
       .eq('id', orcamentoId);
 
-    if (!error) {
-      setOrcamentos((prev) =>
-        prev.map((o) =>
-          o.id === orcamentoId ? {...o, mostrar_precos_materiais: mostrar} : o,
-        ),
-      );
-      setOrcamentoAberto((curr) =>
-        curr?.id === orcamentoId ? {...curr, mostrar_precos_materiais: mostrar} : curr,
-      );
+    if (error) {
+      setErroOrcamentos(error.message);
+      return;
     }
+    setErroOrcamentos(null);
+    setOrcamentos((prev) =>
+      prev.map((o) =>
+        o.id === orcamentoId ? {...o, mostrar_precos_materiais: mostrar} : o,
+      ),
+    );
+    setOrcamentoAberto((curr) =>
+      curr?.id === orcamentoId ? {...curr, mostrar_precos_materiais: mostrar} : curr,
+    );
   };
 
   const handleAtualizarPagamentoStatus = async (
@@ -497,16 +517,19 @@ export default function App() {
       .update({pagamento_status: pagamentoStatus})
       .eq('id', orcamentoId);
 
-    if (!error) {
-      setOrcamentos((prev) =>
-        prev.map((o) =>
-          o.id === orcamentoId ? {...o, pagamento_status: pagamentoStatus} : o,
-        ),
-      );
-      setOrcamentoAberto((curr) =>
-        curr?.id === orcamentoId ? {...curr, pagamento_status: pagamentoStatus} : curr,
-      );
+    if (error) {
+      setErroOrcamentos(error.message);
+      return;
     }
+    setErroOrcamentos(null);
+    setOrcamentos((prev) =>
+      prev.map((o) =>
+        o.id === orcamentoId ? {...o, pagamento_status: pagamentoStatus} : o,
+      ),
+    );
+    setOrcamentoAberto((curr) =>
+      curr?.id === orcamentoId ? {...curr, pagamento_status: pagamentoStatus} : curr,
+    );
   };
 
   const handleMarcarNotificacaoLida = async (id: string) => {
@@ -651,7 +674,7 @@ export default function App() {
           <nav className="space-y-1.5" aria-label="Menu principal">
             <button
               type="button"
-              onClick={() => navegarComGuarda(() => setAba('inicio'))}
+              onClick={() => handleMudarAba('inicio')}
               className={`w-full min-h-[48px] px-3.5 rounded-xl text-sm font-semibold flex items-center gap-3 transition-colors cursor-pointer whitespace-nowrap ${
                 aba === 'inicio'
                   ? 'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300'
@@ -787,6 +810,8 @@ export default function App() {
               formasPagamento={formasPagamento}
               notificacoes={notificacoes}
               carregando={carregandoDados}
+              erroOrcamentos={erroOrcamentos}
+              onTentarNovamente={() => session?.user?.id && carregarDadosProfissional(session.user.id)}
               onNovoOrcamento={() => {
                 setOrcamentoParaDuplicar(null);
                 setRascunhoParaContinuar(null);
@@ -818,6 +843,8 @@ export default function App() {
               categorias={categorias}
               formasPagamento={formasPagamento}
               carregando={carregandoDados}
+              erro={erroOrcamentos}
+              onTentarNovamente={() => session?.user?.id && carregarDadosProfissional(session.user.id)}
               filtroInicial={filtroOrcamentosInicial}
               onNovoOrcamento={() => {
                 setOrcamentoParaDuplicar(null);
@@ -885,7 +912,7 @@ export default function App() {
           <div className="grid grid-cols-4 items-center h-16 max-w-lg mx-auto">
             <button
               type="button"
-              onClick={() => setAba('inicio')}
+              onClick={() => handleMudarAba('inicio')}
               className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors ${
                 aba === 'inicio'
                   ? 'text-teal-700 dark:text-teal-400'

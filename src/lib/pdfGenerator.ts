@@ -225,12 +225,12 @@ export async function gerarOrcamentoPdfBlob(
     ? `ORÇAMENTO Nº ${numeroExibicao}`
     : `ORÇAMENTO ${numeroExibicao}`;
 
-  const dataEmissao = formatDateBR(orcamento.criado_em);
+  const dataEmissao = formatDateBR(orcamento.created_at);
   const validadeDias =
     typeof orcamento.validade_dias === 'number' && orcamento.validade_dias > 0
       ? Math.floor(orcamento.validade_dias)
       : null;
-  const dataValidade = validadeDias ? formatValidityDateBR(orcamento.criado_em, validadeDias) : null;
+  const dataValidade = validadeDias ? formatValidityDateBR(orcamento.created_at, validadeDias) : null;
 
   const logoImg = perfil?.logo_url ? await loadImageAsDataUrl(perfil.logo_url) : null;
 

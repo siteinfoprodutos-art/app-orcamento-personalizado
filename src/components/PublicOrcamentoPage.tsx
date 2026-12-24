@@ -30,6 +30,7 @@ import {
   formatCurrency,
   formatDateBR,
   formatItemCalculo,
+  formatNumeroOrcamento,
   formatQuoteCode,
   formatSubtotalMateriais,
   formatValidityDateBR,
@@ -107,8 +108,14 @@ export function PublicOrcamentoPage({token}: PublicOrcamentoPageProps) {
       } else {
         setModoValorPix('total');
       }
-    } catch {
-      setErro('Não foi possível carregar este orçamento agora. Tente atualizar a página.');
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : typeof err === 'object' && err !== null && 'message' in err
+            ? String((err as {message: unknown}).message)
+            : 'Não foi possível carregar este orçamento agora. Tente atualizar a página.';
+      setErro(msg);
     } finally {
       setCarregando(false);
     }
@@ -219,8 +226,14 @@ export function PublicOrcamentoPage({token}: PublicOrcamentoPageProps) {
         setRecemAprovado(true);
         window.scrollTo({top: 0, behavior: 'smooth'});
       }
-    } catch {
-      setErro('Não conseguimos registrar sua resposta. Verifique sua conexão e tente novamente.');
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : typeof err === 'object' && err !== null && 'message' in err
+            ? String((err as {message: unknown}).message)
+            : 'Não conseguimos registrar sua resposta. Verifique sua conexão e tente novamente.';
+      setErro(msg);
     } finally {
       setRespondendo(false);
     }
@@ -349,7 +362,12 @@ export function PublicOrcamentoPage({token}: PublicOrcamentoPageProps) {
               </div>
               <div className="min-w-0">
                 <div className="flex items-center gap-2 text-xs font-semibold text-teal-700 dark:text-teal-400">
-                  <span>Orçamento {formatQuoteCode(orcamento.id)}</span>
+                  <span>
+                    Orçamento{' '}
+                    {typeof orcamento.numero === 'number' && orcamento.numero > 0
+                      ? `Nº ${formatNumeroOrcamento(orcamento.numero)}`
+                      : formatQuoteCode(orcamento.id)}
+                  </span>
                 </div>
                 <h1 className="text-xl sm:text-2xl font-bold text-[#111827] dark:text-slate-100 truncate">
                   {empresaNome}
@@ -370,10 +388,10 @@ export function PublicOrcamentoPage({token}: PublicOrcamentoPageProps) {
 
             <div className="sm:text-right border-t sm:border-t-0 pt-3 sm:pt-0 border-slate-100 dark:border-slate-800">
               <div className="text-xs text-slate-500 dark:text-slate-400">
-                Emitido em {formatDateBR(orcamento.criado_em)}
+                Emitido em {formatDateBR(orcamento.created_at)}
               </div>
               <div className="text-xs text-slate-500 dark:text-slate-400">
-                Válido até {formatValidityDateBR(orcamento.criado_em, validadeDias)}
+                Válido até {formatValidityDateBR(orcamento.created_at, validadeDias)}
               </div>
               <div className="text-sm font-semibold text-[#111827] dark:text-slate-100 mt-1 flex sm:justify-end items-center gap-1.5">
                 <Briefcase className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />

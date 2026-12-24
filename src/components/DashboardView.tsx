@@ -34,6 +34,8 @@ interface DashboardViewProps {
   formasPagamento?: FormaPagamento[];
   notificacoes: Notificacao[];
   carregando: boolean;
+  erroOrcamentos?: string | null;
+  onTentarNovamente?: () => void;
   onNovoOrcamento: () => void;
   onVerTodosOrcamentos: () => void;
   onVerRascunhos: () => void;
@@ -85,6 +87,8 @@ export function DashboardView({
   formasPagamento = [],
   notificacoes,
   carregando,
+  erroOrcamentos,
+  onTentarNovamente,
   onNovoOrcamento,
   onVerTodosOrcamentos,
   onVerRascunhos,
@@ -108,8 +112,8 @@ export function DashboardView({
       orcamentos
         .filter((o) => o.status === 'rascunho')
         .sort((a, b) => {
-          const ta = new Date(a.atualizado_em || a.criado_em).getTime() || 0;
-          const tb = new Date(b.atualizado_em || b.criado_em).getTime() || 0;
+          const ta = new Date(a.atualizado_em || a.created_at).getTime() || 0;
+          const tb = new Date(b.atualizado_em || b.created_at).getTime() || 0;
           return tb - ta;
         }),
     [orcamentos],
@@ -143,26 +147,41 @@ export function DashboardView({
     // Rascunhos NÃO entram nos cards de total, aprovados, pendentes, recusados nem nos gráficos
     for (const orc of orcamentosEnviados) {
       const val = Number(orc.total || 0);
-      const dt = new Date(orc.criado_em);
-      const ehMesAtual =
-        !Number.isNaN(dt.getTime()) &&
-        dt.getFullYear() === anoAtual &&
-        dt.getMonth() === mesAtual;
-      const ehMesAnterior =
-        !Number.isNaN(dt.getTime()) &&
-        dt.getFullYear() === anoAnterior &&
-        dt.getMonth() === mesAnterior;
+
+      // Total e Pendentes usam created_at
+      const dtCreated = new Date(orc.created_at);
+      const ehMesAtualCreated =
+        !Number.isNaN(dtCreated.getTime()) &&
+        dtCreated.getFullYear() === anoAtual &&
+        dtCreated.getMonth() === mesAtual;
+      const ehMesAnteriorCreated =
+        !Number.isNaN(dtCreated.getTime()) &&
+        dtCreated.getFullYear() === anoAnterior &&
+        dtCreated.getMonth() === mesAnterior;
+
+      // Aprovados e Recusados usam respondido_em
+      const dtResp = orc.respondido_em ? new Date(orc.respondido_em) : null;
+      const ehMesAtualResp =
+        dtResp &&
+        !Number.isNaN(dtResp.getTime()) &&
+        dtResp.getFullYear() === anoAtual &&
+        dtResp.getMonth() === mesAtual;
+      const ehMesAnteriorResp =
+        dtResp &&
+        !Number.isNaN(dtResp.getTime()) &&
+        dtResp.getFullYear() === anoAnterior &&
+        dtResp.getMonth() === mesAnterior;
 
       acc.total.qtd += 1;
       acc.total.valor += val;
-      if (ehMesAtual) acc.total.mesAtual += 1;
-      if (ehMesAnterior) acc.total.mesAnterior += 1;
+      if (ehMesAtualCreated) acc.total.mesAtual += 1;
+      if (ehMesAnteriorCreated) acc.total.mesAnterior += 1;
 
       if (orc.status === 'aprovado') {
         acc.aprovados.qtd += 1;
         acc.aprovados.valor += val;
-        if (ehMesAtual) acc.aprovados.mesAtual += 1;
-        if (ehMesAnterior) acc.aprovados.mesAnterior += 1;
+        if (ehMesAtualResp) acc.aprovados.mesAtual += 1;
+        if (ehMesAnteriorResp) acc.aprovados.mesAnterior += 1;
 
         const stPag: PagamentoStatus = orc.pagamento_status || 'pendente';
         pagAcc[stPag].qtd += 1;
@@ -170,13 +189,13 @@ export function DashboardView({
       } else if (orc.status === 'recusado') {
         acc.recusados.qtd += 1;
         acc.recusados.valor += val;
-        if (ehMesAtual) acc.recusados.mesAtual += 1;
-        if (ehMesAnterior) acc.recusados.mesAnterior += 1;
+        if (ehMesAtualResp) acc.recusados.mesAtual += 1;
+        if (ehMesAnteriorResp) acc.recusados.mesAnterior += 1;
       } else {
         acc.pendentes.qtd += 1;
         acc.pendentes.valor += val;
-        if (ehMesAtual) acc.pendentes.mesAtual += 1;
-        if (ehMesAnterior) acc.pendentes.mesAnterior += 1;
+        if (ehMesAtualCreated) acc.pendentes.mesAtual += 1;
+        if (ehMesAnteriorCreated) acc.pendentes.mesAnterior += 1;
       }
     }
 
@@ -230,6 +249,42 @@ export function DashboardView({
           <div className="h-4 w-72 rounded-lg bg-slate-200/70 dark:bg-slate-800/70 animate-pulse" />
         </div>
         <DashboardSkeleton />
+      </div>
+    );
+  }
+
+  if (erroOrcamentos) {
+    return (
+      <div className="space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+          <div>
+            <h1 className="text-2xl sm:text-3xl font-bold text-[#111827] dark:text-slate-100 tracking-tight">
+              {saudacaoEmpresa}
+            </h1>
+            <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
+              Painel de Orçamentos
+            </p>
+          </div>
+        </div>
+
+        <div className="bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/80 rounded-2xl p-8 text-center space-y-4">
+          <XCircle className="w-10 h-10 text-rose-600 dark:text-rose-400 mx-auto" />
+          <h2 className="text-lg font-bold text-rose-900 dark:text-rose-200">
+            Erro ao carregar orçamentos
+          </h2>
+          <p className="text-sm font-mono text-rose-700 dark:text-rose-300 max-w-xl mx-auto bg-white/90 dark:bg-slate-900/90 p-4 rounded-xl border border-rose-200 dark:border-rose-900">
+            {erroOrcamentos}
+          </p>
+          {onTentarNovamente && (
+            <button
+              type="button"
+              onClick={onTentarNovamente}
+              className="min-h-[48px] px-6 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold cursor-pointer transition-colors"
+            >
+              Tentar novamente
+            </button>
+          )}
+        </div>
       </div>
     );
   }
@@ -306,7 +361,7 @@ export function DashboardView({
                     </div>
                     <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
                       Etapa {etapaLabel} de 4 · Editado em{' '}
-                      {formatDateTimeBR(rasc.atualizado_em || rasc.criado_em)}
+                      {formatDateTimeBR(rasc.atualizado_em || rasc.created_at)}
                     </div>
                   </div>
 
