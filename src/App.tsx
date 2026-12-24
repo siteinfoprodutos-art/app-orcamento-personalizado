@@ -129,6 +129,9 @@ export default function App() {
         if (perfilRes.data) {
           setPerfil(perfilRes.data as Perfil);
         } else if (userMeta && (userMeta.nome_empresa || userMeta.documento || userMeta.telefone)) {
+          const catsMeta = Array.isArray(userMeta.categorias_habilitadas)
+            ? userMeta.categorias_habilitadas.map((c) => String(c))
+            : [];
           const {data: criado} = await supabase
             .from('perfis')
             .upsert(
@@ -137,7 +140,7 @@ export default function App() {
                 nome_empresa: String(userMeta.nome_empresa || 'Meu Negócio'),
                 documento: String(userMeta.documento || 'Não informado'),
                 telefone: String(userMeta.telefone || 'Não informado'),
-                categorias_habilitadas: [],
+                categorias_habilitadas: catsMeta,
               },
               {onConflict: 'id'},
             )

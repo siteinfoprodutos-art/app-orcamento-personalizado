@@ -1,7 +1,9 @@
-import {ArrowRight, Briefcase, Lock, Mail, UserPlus} from 'lucide-react';
-import {useState, type FormEvent} from 'react';
+import {ArrowRight, Briefcase, Check, Lock, Mail, UserPlus} from 'lucide-react';
+import {useEffect, useState, type FormEvent} from 'react';
+import {DynamicCategoryIcon} from './DynamicCategoryIcon';
 import {maskDocumentBR, maskPhoneBR} from '../lib/format';
 import {getSupabase} from '../lib/supabase';
+import type {Categoria} from '../types/orcamento';
 
 interface AuthScreenProps {
   onSuccess: () => void;
@@ -14,9 +16,42 @@ export function AuthScreen({onSuccess}: AuthScreenProps) {
   const [nomeEmpresa, setNomeEmpresa] = useState('');
   const [documento, setDocumento] = useState('');
   const [telefone, setTelefone] = useState('');
+  const [categoriasDisponiveis, setCategoriasDisponiveis] = useState<Categoria[]>([]);
+  const [categoriasHabilitadas, setCategoriasHabilitadas] = useState<string[]>([]);
+  const [carregandoCategorias, setCarregandoCategorias] = useState(false);
   const [carregando, setCarregando] = useState(false);
   const [erro, setErro] = useState<string | null>(null);
   const [mensagemSucesso, setMensagemSucesso] = useState<string | null>(null);
+
+  useEffect(() => {
+    let ativo = true;
+    (async () => {
+      setCarregandoCategorias(true);
+      try {
+        const supabase = getSupabase();
+        const {data} = await supabase
+          .from('categorias')
+          .select('id, nome, icone, campos')
+          .order('nome');
+        if (ativo && data) {
+          setCategoriasDisponiveis(data as Categoria[]);
+        }
+      } catch {
+        // Silencioso caso não consiga listar antes do login
+      } finally {
+        if (ativo) setCarregandoCategorias(false);
+      }
+    })();
+    return () => {
+      ativo = false;
+    };
+  }, []);
+
+  const toggleCategoria = (catId: string) => {
+    setCategoriasHabilitadas((prev) =>
+      prev.includes(catId) ? prev.filter((id) => id !== catId) : [...prev, catId],
+    );
+  };
 
   const traduzirErroAuth = (msg: string): string => {
     const lower = msg.toLowerCase();
@@ -50,6 +85,10 @@ export function AuthScreen({onSuccess}: AuthScreenProps) {
         setErro('Preencha o nome da empresa/profissional, CPF ou CNPJ e WhatsApp.');
         return;
       }
+      if (categoriasDisponiveis.length > 0 && categoriasHabilitadas.length === 0) {
+        setErro('Selecione pelo menos uma categoria que você atende.');
+        return;
+      }
     }
 
     setCarregando(true);
@@ -75,6 +114,7 @@ export function AuthScreen({onSuccess}: AuthScreenProps) {
               nome_empresa: nomeEmpresa.trim(),
               documento: documento.trim(),
               telefone: telefone.trim(),
+              categorias_habilitadas: categoriasHabilitadas,
             },
           },
         });
@@ -91,6 +131,7 @@ export function AuthScreen({onSuccess}: AuthScreenProps) {
               nome_empresa: nomeEmpresa.trim(),
               documento: documento.trim(),
               telefone: telefone.trim(),
+              categorias_habilitadas: categoriasHabilitadas,
             },
             {onConflict: 'id'},
           );
@@ -226,6 +267,77 @@ export function AuthScreen({onSuccess}: AuthScreenProps) {
                       required
                     />
                   </div>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <span className="block text-sm font-medium text-slate-700 dark:text-slate-300">
+                      Categorias que você atende
+                    </span>
+                    {categoriasHabilitadas.length > 0 && (
+                      <span className="text-xs font-semibold text-teal-700 dark:text-teal-400 tabular-nums">
+                        {categoriasHabilitadas.length}{' '}
+                        {categoriasHabilitadas.length === 1 ? 'selecionada' : 'selecionadas'}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mb-2">
+                    Marque uma ou mais opções. Você pode alterar depois no perfil.
+                  </p>
+
+                  {carregandoCategorias ? (
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="h-12 rounded-xl bg-slate-100 dark:bg-slate-800 animate-pulse" />
+                      <div className="h-12 rounded-xl bg-slate-100 dark:bg-slate-800 animate-pulse" />
+                    </div>
+                  ) : categoriasDisponiveis.length === 0 ? (
+                    <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
+                      Você poderá escolher suas categorias no perfil logo após entrar.
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {categoriasDisponiveis.map((cat) => {
+                        const ativa = categoriasHabilitadas.includes(cat.id);
+                        return (
+                          <button
+                            key={cat.id}
+                            type="button"
+                            onClick={() => toggleCategoria(cat.id)}
+                            aria-pressed={ativa}
+                            className={`min-h-[48px] px-3 py-2.5 rounded-xl border flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
+                              ativa
+                                ? 'bg-teal-50 dark:bg-teal-950/60 border-teal-700 dark:border-teal-500 text-teal-950 dark:text-teal-200'
+                                : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                            }`}
+                          >
+                            <span className="flex items-center gap-2.5 min-w-0">
+                              <span
+                                className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                                  ativa
+                                    ? 'bg-teal-700 dark:bg-teal-600 text-white'
+                                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+                                }`}
+                              >
+                                <DynamicCategoryIcon icone={cat.icone} className="w-4 h-4" />
+                              </span>
+                              <span className="font-semibold text-xs sm:text-sm truncate">
+                                {cat.nome}
+                              </span>
+                            </span>
+                            <span
+                              className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 ${
+                                ativa
+                                  ? 'bg-teal-700 dark:bg-teal-600 border-teal-700 dark:border-teal-600 text-white'
+                                  : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900'
+                              }`}
+                            >
+                              {ativa && <Check className="w-3.5 h-3.5" />}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               </>
             )}

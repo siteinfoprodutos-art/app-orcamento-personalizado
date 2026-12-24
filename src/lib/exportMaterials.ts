@@ -6,6 +6,7 @@ export function formatMaterialsTextList(
   empresaNome: string,
   itens: ItemOrcamento[],
   mostrarPrecos = true,
+  nomesCategorias?: Record<string, string>,
 ): string {
   const materiais = itens.filter((i) => i.tipo === 'material');
   const totalMateriais = materiais.reduce((acc, item) => {
@@ -17,7 +18,7 @@ export function formatMaterialsTextList(
     return acc + sub;
   }, 0);
 
-  const linhasItens = materiais.map((item, index) => {
+  const formatLinha = (item: ItemOrcamento, index: number) => {
     const qtd = formatNumber(item.quantidade, item.quantidade % 1 === 0 ? 0 : 2);
     if (!mostrarPrecos) {
       return `${index + 1}. ${item.descricao} — ${qtd} ${item.unidade}`;
@@ -30,14 +31,42 @@ export function formatMaterialsTextList(
         ? Number(item.subtotal)
         : Number(item.quantidade || 0) * Number(item.preco_unitario || 0);
     return `${index + 1}. ${item.descricao} — ${qtd} ${item.unidade} × ${formatCurrency(item.preco_unitario)} = ${formatCurrency(sub)}`;
-  });
+  };
+
+  const categoriasPresentes = Array.from(
+    new Set(
+      materiais
+        .map((m) => (m.categoria ? String(m.categoria).trim() : ''))
+        .filter(Boolean),
+    ),
+  );
+
+  const corpoLinhas: string[] = [];
+  if (categoriasPresentes.length > 1) {
+    for (const catId of categoriasPresentes) {
+      const nomeCat =
+        nomesCategorias?.[catId] ||
+        catId.replace(/[_-]+/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase());
+      const itensCat = materiais.filter((m) => m.categoria === catId);
+      corpoLinhas.push(`[${nomeCat.toUpperCase()}]`);
+      itensCat.forEach((item, idx) => corpoLinhas.push(formatLinha(item, idx)));
+      corpoLinhas.push('');
+    }
+    const semCat = materiais.filter((m) => !m.categoria || !String(m.categoria).trim());
+    if (semCat.length > 0) {
+      corpoLinhas.push('[OUTROS]');
+      semCat.forEach((item, idx) => corpoLinhas.push(formatLinha(item, idx)));
+    }
+  } else {
+    materiais.forEach((item, idx) => corpoLinhas.push(formatLinha(item, idx)));
+  }
 
   const linhas = [
     `LISTA DE MATERIAIS`,
     `Empresa: ${empresaNome}`,
     `Cliente: ${clienteNome}`,
     `----------------------------------------`,
-    ...linhasItens,
+    ...corpoLinhas,
   ];
 
   if (mostrarPrecos) {
@@ -53,8 +82,15 @@ export async function copyMaterialsList(
   empresaNome: string,
   itens: ItemOrcamento[],
   mostrarPrecos = true,
+  nomesCategorias?: Record<string, string>,
 ): Promise<boolean> {
-  const texto = formatMaterialsTextList(clienteNome, empresaNome, itens, mostrarPrecos);
+  const texto = formatMaterialsTextList(
+    clienteNome,
+    empresaNome,
+    itens,
+    mostrarPrecos,
+    nomesCategorias,
+  );
   if (navigator.clipboard && navigator.clipboard.writeText) {
     await navigator.clipboard.writeText(texto);
     return true;
@@ -67,8 +103,15 @@ export function downloadMaterialsList(
   empresaNome: string,
   itens: ItemOrcamento[],
   mostrarPrecos = true,
+  nomesCategorias?: Record<string, string>,
 ): void {
-  const texto = formatMaterialsTextList(clienteNome, empresaNome, itens, mostrarPrecos);
+  const texto = formatMaterialsTextList(
+    clienteNome,
+    empresaNome,
+    itens,
+    mostrarPrecos,
+    nomesCategorias,
+  );
   const blob = new Blob([texto], {type: 'text/plain;charset=utf-8'});
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');

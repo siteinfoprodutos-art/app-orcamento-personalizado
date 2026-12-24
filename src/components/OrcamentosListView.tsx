@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import {useMemo, useState} from 'react';
 import {EmptyStateIllustration} from './EmptyStateIllustration';
-import {obterNomeCategoriaPorLista} from '../lib/dynamicFields';
+import {formatarCategoriasDoOrcamentoTexto} from '../lib/dynamicFields';
 import {
   buildPublicQuoteUrl,
   buildWhatsAppUrl,
@@ -62,7 +62,12 @@ export function OrcamentoCard({
   const runtimeAppUrl = getCachedRuntimeConfig()?.appUrl || '';
   const publicUrl = buildPublicQuoteUrl(orcamento.token_publico, runtimeAppUrl);
   const whatsappUrl = buildWhatsAppUrl(orcamento, perfil, runtimeAppUrl);
-  const nomeCategoria = obterNomeCategoriaPorLista(orcamento.categoria, categorias);
+  const nomeCategoria = formatarCategoriasDoOrcamentoTexto(
+    orcamento.categoria,
+    orcamento.dados_categoria,
+    orcamento.itens_orcamento || [],
+    categorias,
+  );
 
   const statusConfig =
     orcamento.status === 'aprovado'
@@ -319,7 +324,12 @@ export function OrcamentosListView({
     return orcamentos.filter((orc) => {
       if (filtroStatus !== 'todos' && orc.status !== filtroStatus) return false;
       if (!termo) return true;
-      const nomeCat = obterNomeCategoriaPorLista(orc.categoria, categorias).toLowerCase();
+      const nomeCat = formatarCategoriasDoOrcamentoTexto(
+        orc.categoria,
+        orc.dados_categoria,
+        orc.itens_orcamento || [],
+        categorias,
+      ).toLowerCase();
       return (
         orc.cliente_nome.toLowerCase().includes(termo) ||
         orc.cliente_telefone.toLowerCase().includes(termo) ||

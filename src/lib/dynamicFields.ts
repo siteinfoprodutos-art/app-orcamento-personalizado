@@ -292,3 +292,189 @@ function formatarValorSimples(val: unknown, def?: CampoDefinicao): string {
 export function round2(valor: number): number {
   return Math.round((valor + Number.EPSILON) * 100) / 100;
 }
+
+export interface GrupoCategoriaOrcamento {
+  categoriaId: string;
+  nome: string;
+  icone: string | null;
+  dados: Record<string, unknown> | null;
+  camposResumo: ResumoCampoFormatado[];
+  maoDeObra: import('../types/orcamento').ItemOrcamento[];
+  materiais: import('../types/orcamento').ItemOrcamento[];
+  subtotalMaoObra: number;
+  subtotalMateriais: number;
+  subtotalTotal: number;
+  temMateriaisSemPreco: boolean;
+}
+
+export function isDadosAgrupadosPorCategoria(
+  dados: Record<string, unknown> | null | undefined,
+  categoriaPrincipal: string,
+  categoriasConhecidas: string[] = [],
+): boolean {
+  if (!dados || typeof dados !== 'object' || Array.isArray(dados)) return false;
+  const keys = Object.keys(dados);
+  if (keys.length === 0) return false;
+
+  const todosValoresObjetos = keys.every((k) => {
+    const v = dados[k];
+    return v !== null && typeof v === 'object' && !Array.isArray(v);
+  });
+  if (!todosValoresObjetos) return false;
+
+  const knownSet = new Set([categoriaPrincipal, ...categoriasConhecidas].filter(Boolean));
+  return keys.some((k) => knownSet.has(k));
+}
+
+export function extrairDadosPorCategoria(
+  dados: Record<string, unknown> | null | undefined,
+  categoriaPrincipal: string,
+  categoriasConhecidas: string[] = [],
+): Record<string, Record<string, unknown>> {
+  if (!dados || typeof dados !== 'object' || Array.isArray(dados)) {
+    return {};
+  }
+
+  if (isDadosAgrupadosPorCategoria(dados, categoriaPrincipal, categoriasConhecidas)) {
+    const mapa: Record<string, Record<string, unknown>> = {};
+    for (const [k, v] of Object.entries(dados)) {
+      if (v && typeof v === 'object' && !Array.isArray(v)) {
+        mapa[k] = v as Record<string, unknown>;
+      }
+    }
+    return mapa;
+  }
+
+  if (categoriaPrincipal) {
+    return {[categoriaPrincipal]: dados};
+  }
+  return {};
+}
+
+export function extrairIdsCategoriasDoOrcamento(
+  categoriaPrincipal: string,
+  dadosCategoria: Record<string, unknown> | null | undefined,
+  itens: import('../types/orcamento').ItemOrcamento[] = [],
+  categorias: Categoria[] = [],
+): string[] {
+  const idsConhecidos = categorias.map((c) => c.id);
+  const idsItens = itens
+    .map((i) => i.categoria)
+    .filter((c): c is string => Boolean(c && String(c).trim() !== ''));
+
+  const agrupado = isDadosAgrupadosPorCategoria(
+    dadosCategoria,
+    categoriaPrincipal,
+    [...idsConhecidos, ...idsItens],
+  );
+
+  const ordenados: string[] = [];
+  const addUnique = (id?: string | null) => {
+    if (!id || !id.trim()) return;
+    if (!ordenados.includes(id)) ordenados.push(id);
+  };
+
+  if (agrupado && dadosCategoria) {
+    for (const k of Object.keys(dadosCategoria)) addUnique(k);
+  }
+  for (const id of idsItens) addUnique(id);
+  if (ordenados.length === 0) addUnique(categoriaPrincipal);
+
+  return ordenados;
+}
+
+export function formatarCategoriasDoOrcamentoTexto(
+  categoriaPrincipal: string,
+  dadosCategoria: Record<string, unknown> | null | undefined,
+  itens: import('../types/orcamento').ItemOrcamento[] = [],
+  categorias: Categoria[] = [],
+): string {
+  const ids = extrairIdsCategoriasDoOrcamento(
+    categoriaPrincipal,
+    dadosCategoria,
+    itens,
+    categorias,
+  );
+  return ids.map((id) => obterNomeCategoriaPorLista(id, categorias)).join(' + ');
+}
+
+export function agruparOrcamentoPorCategoria(
+  categoriaPrincipal: string,
+  dadosCategoria: Record<string, unknown> | null | undefined,
+  itens: import('../types/orcamento').ItemOrcamento[] = [],
+  categorias: Categoria[] = [],
+  nomesFallback?: Record<string, string>,
+  categoriaPrincipalNomeFallback?: string,
+): GrupoCategoriaOrcamento[] {
+  const idsItens = itens
+    .map((i) => i.categoria)
+    .filter((c): c is string => Boolean(c && String(c).trim() !== ''));
+  const conhecidos = [...categorias.map((c) => c.id), ...idsItens];
+
+  const ids = extrairIdsCategoriasDoOrcamento(
+    categoriaPrincipal,
+    dadosCategoria,
+    itens,
+    categorias,
+  );
+  const mapaDados = extrairDadosPorCategoria(dadosCategoria, categoriaPrincipal, conhecidos);
+
+  return ids.map((catId) => {
+    const catObj = categorias.find((c) => c.id === catId);
+    const fallbackNome =
+      nomesFallback?.[catId] ||
+      (catId === categoriaPrincipal ? categoriaPrincipalNomeFallback : undefined);
+    const nome = obterNomeCategoriaPorLista(catId, categorias, fallbackNome);
+
+    const itensDaCategoria = itens.filter((item) => {
+      const itemCat = item.categoria && String(item.categoria).trim() ? item.categoria : categoriaPrincipal;
+      return itemCat === catId;
+    });
+
+    const maoDeObra = itensDaCategoria.filter((i) => i.tipo === 'mao_de_obra');
+    const materiais = itensDaCategoria.filter((i) => i.tipo === 'material');
+
+    const subtotalMaoObra = round2(
+      maoDeObra.reduce((acc, item) => {
+        const sub =
+          item.subtotal !== null && item.subtotal !== undefined
+            ? Number(item.subtotal)
+            : Number(item.quantidade || 0) * Number(item.preco_unitario || 0);
+        return acc + sub;
+      }, 0),
+    );
+
+    const subtotalMateriais = round2(
+      materiais.reduce((acc, item) => {
+        if (item.preco_unitario === null || item.preco_unitario === undefined) return acc;
+        const sub =
+          item.subtotal !== null && item.subtotal !== undefined
+            ? Number(item.subtotal)
+            : Number(item.quantidade || 0) * Number(item.preco_unitario || 0);
+        return acc + sub;
+      }, 0),
+    );
+
+    const temMateriaisSemPreco = materiais.some(
+      (i) => i.preco_unitario === null || i.preco_unitario === undefined,
+    );
+
+    const dados = mapaDados[catId] || null;
+    const camposResumo = formatarDadosCategoriaParaExibicao(dados, catObj);
+
+    return {
+      categoriaId: catId,
+      nome,
+      icone: catObj?.icone || null,
+      dados,
+      camposResumo,
+      maoDeObra,
+      materiais,
+      subtotalMaoObra,
+      subtotalMateriais,
+      subtotalTotal: round2(subtotalMaoObra + subtotalMateriais),
+      temMateriaisSemPreco,
+    };
+  });
+}
+

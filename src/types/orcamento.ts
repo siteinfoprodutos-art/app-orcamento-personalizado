@@ -55,6 +55,7 @@ export interface ItemOrcamento {
   id?: string;
   orcamento_id?: string;
   profissional_id?: string;
+  categoria?: string | null;
   tipo: TipoItemOrcamento;
   descricao: string;
   unidade: string;
@@ -89,6 +90,7 @@ export interface OrcamentoPublico {
   id: string;
   categoria: string;
   categoria_nome?: string;
+  categorias_nomes?: Record<string, string>;
   token_publico: string;
   cliente_nome: string;
   cliente_telefone: string;

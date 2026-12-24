@@ -319,14 +319,22 @@ export function PerfilView({
 
           {/* Categorias atendidas pelo profissional */}
           <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-3">
-            <div>
-              <h3 className="text-sm font-semibold text-[#111827] dark:text-slate-100">
-                Categorias que você atende
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Marque os serviços que você realiza. Apenas as categorias marcadas aparecerão ao
-                criar um novo orçamento.
-              </p>
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-[#111827] dark:text-slate-100">
+                  Categorias que você atende
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Marque uma ou mais opções. Apenas as categorias marcadas aparecerão ao criar um
+                  novo orçamento.
+                </p>
+              </div>
+              {categoriasHabilitadas.length > 0 && (
+                <span className="text-xs font-semibold text-teal-700 dark:text-teal-400 tabular-nums shrink-0 pt-0.5">
+                  {categoriasHabilitadas.length}{' '}
+                  {categoriasHabilitadas.length === 1 ? 'selecionada' : 'selecionadas'}
+                </span>
+              )}
             </div>
 
             {categorias.length === 0 ? (

@@ -16,7 +16,7 @@ import {
 import {AnimatePresence, motion} from 'motion/react';
 import {useEffect, useState} from 'react';
 import {PublicQuoteSkeleton} from './Skeletons';
-import {formatarDadosCategoriaParaExibicao} from '../lib/dynamicFields';
+import {agruparOrcamentoPorCategoria} from '../lib/dynamicFields';
 import {copyMaterialsList, downloadMaterialsList} from '../lib/exportMaterials';
 import {
   formatCurrency,
@@ -140,21 +140,30 @@ export function PublicOrcamentoPage({token}: PublicOrcamentoPageProps) {
     );
   }
 
-  const materiais = (orcamento.itens || []).filter((i) => i.tipo === 'material');
-  const maoDeObra = (orcamento.itens || []).filter((i) => i.tipo === 'mao_de_obra');
+  const todosItens = orcamento.itens || [];
   const mostrarPrecosMateriais = orcamento.mostrar_precos_materiais !== false;
   const totalVisivel = mostrarPrecosMateriais
     ? orcamento.valor_total
     : orcamento.total_mao_obra;
 
   const empresaNome = orcamento.perfil?.nome_empresa || 'Profissional Responsável';
-  const categoriaLabel =
-    orcamento.categoria_nome ||
-    String(orcamento.categoria || '')
-      .replace(/[_-]+/g, ' ')
-      .replace(/\b\w/g, (l) => l.toUpperCase());
 
-  const camposResumo = formatarDadosCategoriaParaExibicao(orcamento.dados_categoria);
+  const grupos = agruparOrcamentoPorCategoria(
+    orcamento.categoria,
+    orcamento.dados_categoria,
+    todosItens,
+    [],
+    orcamento.categorias_nomes,
+    orcamento.categoria_nome,
+  );
+
+  const nomesCategoriasMap: Record<string, string> = {};
+  for (const g of grupos) {
+    nomesCategoriasMap[g.categoriaId] = g.nome;
+  }
+
+  const categoriaLabel = grupos.map((g) => g.nome).join(' + ');
+  const temMateriais = todosItens.some((i) => i.tipo === 'material');
 
   const proPhoneDigits = onlyDigits(orcamento.perfil?.telefone || '');
   const proWhatsApp =
@@ -166,8 +175,9 @@ export function PublicOrcamentoPage({token}: PublicOrcamentoPageProps) {
     const ok = await copyMaterialsList(
       orcamento.cliente_nome,
       empresaNome,
-      orcamento.itens || [],
+      todosItens,
       mostrarPrecosMateriais,
+      nomesCategoriasMap,
     );
     if (ok) {
       setCopiadoLista(true);
@@ -179,8 +189,9 @@ export function PublicOrcamentoPage({token}: PublicOrcamentoPageProps) {
     downloadMaterialsList(
       orcamento.cliente_nome,
       empresaNome,
-      orcamento.itens || [],
+      todosItens,
       mostrarPrecosMateriais,
+      nomesCategoriasMap,
     );
   };
 
@@ -233,7 +244,7 @@ export function PublicOrcamentoPage({token}: PublicOrcamentoPageProps) {
                 Válido até {formatValidityDateBR(orcamento.criado_em)}
               </div>
               <div className="text-sm font-semibold text-[#111827] dark:text-slate-100 mt-1 flex sm:justify-end items-center gap-1.5">
-                <Briefcase className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+                <Briefcase className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
                 <span>{categoriaLabel}</span>
               </div>
             </div>
@@ -323,9 +334,9 @@ export function PublicOrcamentoPage({token}: PublicOrcamentoPageProps) {
           </motion.div>
         )}
 
-        {/* Valor total em destaque + Cliente + Especificações */}
-        <section className="bg-white dark:bg-[#131924] border border-slate-200/90 dark:border-slate-800 rounded-2xl p-5 sm:p-6 space-y-4 shadow-[0_1px_3px_rgba(15,23,42,0.04)]">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200 dark:border-slate-800">
+        {/* Valor total em destaque + Cliente */}
+        <section className="bg-white dark:bg-[#131924] border border-slate-200/90 dark:border-slate-800 rounded-2xl p-5 sm:p-6 shadow-[0_1px_3px_rgba(15,23,42,0.04)]">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
                 Preparado para
@@ -333,8 +344,13 @@ export function PublicOrcamentoPage({token}: PublicOrcamentoPageProps) {
               <div className="text-xl font-bold text-[#111827] dark:text-slate-100">
                 {orcamento.cliente_nome}
               </div>
+              {grupos.length > 1 && (
+                <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  Inclui {grupos.length} categorias de serviço com subtotais detalhados abaixo
+                </div>
+              )}
             </div>
-            <div className="sm:text-right bg-teal-50/70 dark:bg-teal-950/40 border border-teal-200/70 dark:border-teal-800/70 rounded-2xl px-4 py-3">
+            <div className="sm:text-right bg-teal-50/70 dark:bg-teal-950/40 border border-teal-200/70 dark:border-teal-800/70 rounded-2xl px-4 py-3 shrink-0">
               <div className="text-xs font-semibold text-teal-800 dark:text-teal-300">
                 {mostrarPrecosMateriais ? 'Valor Total Estimado' : 'Total de Mão de Obra'}
               </div>
@@ -343,185 +359,220 @@ export function PublicOrcamentoPage({token}: PublicOrcamentoPageProps) {
               </div>
             </div>
           </div>
+        </section>
 
-          {camposResumo.length > 0 && (
-            <div className="space-y-2.5 text-sm">
-              {camposResumo.map((campo, idx) => (
-                <div key={idx} className="space-y-1">
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="text-xs text-slate-500 dark:text-slate-400">{campo.label}</span>
-                    <span className="font-semibold text-[#111827] dark:text-slate-100 tabular-nums">
-                      {campo.valorFormatado}
-                    </span>
-                  </div>
-                  {campo.linhasGrupo && (
-                    <div className="pl-3 border-l border-slate-200 dark:border-slate-700 space-y-1 text-xs text-slate-600 dark:text-slate-400">
-                      {campo.linhasGrupo.map((linha, lIdx) => (
-                        <div key={lIdx}>{linha}</div>
-                      ))}
-                    </div>
-                  )}
+        {/* Seções agrupadas por categoria, com subtotal de cada uma */}
+        {grupos.map((grupo) => {
+          const subtotalCategoriaVisivel = mostrarPrecosMateriais
+            ? grupo.subtotalTotal
+            : grupo.subtotalMaoObra;
+
+          return (
+            <section
+              key={grupo.categoriaId}
+              className="bg-white dark:bg-[#131924] border border-slate-200/90 dark:border-slate-800 rounded-2xl overflow-hidden shadow-[0_1px_3px_rgba(15,23,42,0.04)]"
+            >
+              {/* Cabeçalho da categoria com subtotal */}
+              <div className="px-5 py-4 bg-slate-50 dark:bg-slate-900/70 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="w-8 h-8 rounded-lg bg-teal-700 dark:bg-teal-600 text-white flex items-center justify-center shrink-0">
+                    <Briefcase className="w-4 h-4" />
+                  </span>
+                  <h2 className="text-base sm:text-lg font-bold text-[#111827] dark:text-slate-100 truncate">
+                    {grupo.nome}
+                  </h2>
                 </div>
-              ))}
-            </div>
-          )}
-        </section>
-
-        {/* Seção 1: Serviços e Mão de Obra */}
-        <section className="bg-white dark:bg-[#131924] border border-slate-200/90 dark:border-slate-800 rounded-2xl overflow-hidden shadow-[0_1px_3px_rgba(15,23,42,0.04)]">
-          <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Hammer className="w-4 h-4 text-teal-700 dark:text-teal-400" />
-              <h2 className="text-base font-bold text-[#111827] dark:text-slate-100">
-                Serviços e Mão de Obra
-              </h2>
-            </div>
-            <span className="text-base font-bold text-[#111827] dark:text-slate-100 tabular-nums">
-              {formatCurrency(orcamento.total_mao_obra)}
-            </span>
-          </div>
-          <div className="divide-y divide-slate-200 dark:divide-slate-800">
-            {maoDeObra.length === 0 ? (
-              <div className="px-5 py-4 text-sm text-slate-500 dark:text-slate-400">
-                Nenhum item listado.
-              </div>
-            ) : (
-              maoDeObra.map((item, idx) => {
-                const unit = Number(item.preco_unitario || 0);
-                const sub =
-                  item.subtotal !== null && item.subtotal !== undefined
-                    ? Number(item.subtotal)
-                    : Number(item.quantidade || 0) * unit;
-                return (
-                  <div
-                    key={item.id || idx}
-                    className="px-5 py-3.5 flex items-center justify-between gap-4 text-sm"
-                  >
-                    <div className="min-w-0">
-                      <div className="font-medium text-[#111827] dark:text-slate-100">
-                        {item.descricao}
-                      </div>
-                      <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                        {formatNumber(item.quantidade, item.quantidade % 1 === 0 ? 0 : 2)}{' '}
-                        {item.unidade} × {formatCurrency(unit)}
-                      </div>
-                    </div>
-                    <div className="font-semibold text-[#111827] dark:text-slate-100 tabular-nums shrink-0">
-                      {formatCurrency(sub)}
-                    </div>
+                <div className="text-right shrink-0">
+                  <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    Subtotal {grupo.nome}
                   </div>
-                );
-              })
-            )}
-          </div>
-        </section>
-
-        {/* Seção 2: Materiais + Exportar lista quando aprovado */}
-        <section className="bg-white dark:bg-[#131924] border border-slate-200/90 dark:border-slate-800 rounded-2xl overflow-hidden shadow-[0_1px_3px_rgba(15,23,42,0.04)]">
-          <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <div className="flex items-center gap-2">
-                <Package className="w-4 h-4 text-teal-700 dark:text-teal-400" />
-                <h2 className="text-base font-bold text-[#111827] dark:text-slate-100">
-                  Materiais
-                </h2>
+                  <div className="text-base sm:text-lg font-bold text-teal-700 dark:text-teal-400 tabular-nums">
+                    {formatCurrency(subtotalCategoriaVisivel)}
+                  </div>
+                </div>
               </div>
-              {orcamento.status === 'aprovado' && (
-                <p className="text-xs text-emerald-700 dark:text-emerald-400 font-medium mt-0.5">
-                  Lista liberada para compra ou consulta
-                </p>
-              )}
-            </div>
-            {mostrarPrecosMateriais && (
-              <span className="text-base font-bold text-[#111827] dark:text-slate-100 tabular-nums">
-                {formatCurrency(orcamento.total_materiais)}
-              </span>
-            )}
-          </div>
 
-          <div className="divide-y divide-slate-200 dark:divide-slate-800">
-            {materiais.length === 0 ? (
-              <div className="px-5 py-4 text-sm text-slate-500 dark:text-slate-400">
-                Nenhum material listado.
-              </div>
-            ) : (
-              materiais.map((item, idx) => {
-                const semPreco =
-                  item.preco_unitario === null || item.preco_unitario === undefined;
-                const sub =
-                  item.subtotal !== null && item.subtotal !== undefined
-                    ? Number(item.subtotal)
-                    : Number(item.quantidade || 0) * Number(item.preco_unitario || 0);
-                return (
-                  <div
-                    key={item.id || idx}
-                    className="px-5 py-3.5 flex items-center justify-between gap-4 text-sm"
-                  >
-                    <div className="min-w-0">
-                      <div className="font-medium text-[#111827] dark:text-slate-100">
-                        {item.descricao}
-                      </div>
-                      <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                        {formatNumber(item.quantidade, item.quantidade % 1 === 0 ? 0 : 2)}{' '}
-                        {item.unidade}
-                        {mostrarPrecosMateriais && (
-                          <>
-                            {' '}
-                            ×{' '}
-                            {semPreco
-                              ? 'preço a consultar'
-                              : formatCurrency(Number(item.preco_unitario))}
-                          </>
+              <div className="p-5 space-y-5">
+                {/* Especificações da categoria */}
+                {grupo.camposResumo.length > 0 && (
+                  <div className="space-y-2 text-sm pb-4 border-b border-slate-100 dark:border-slate-800">
+                    {grupo.camposResumo.map((campo, idx) => (
+                      <div key={idx} className="space-y-1">
+                        <div className="flex items-center justify-between gap-3">
+                          <span className="text-xs text-slate-500 dark:text-slate-400">
+                            {campo.label}
+                          </span>
+                          <span className="font-semibold text-[#111827] dark:text-slate-100 tabular-nums">
+                            {campo.valorFormatado}
+                          </span>
+                        </div>
+                        {campo.linhasGrupo && (
+                          <div className="pl-3 border-l border-slate-200 dark:border-slate-700 space-y-1 text-xs text-slate-600 dark:text-slate-400">
+                            {campo.linhasGrupo.map((linha, lIdx) => (
+                              <div key={lIdx}>{linha}</div>
+                            ))}
+                          </div>
                         )}
                       </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Mão de Obra da categoria */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2 text-sm font-bold text-[#111827] dark:text-slate-100">
+                      <Hammer className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+                      <span>Serviços e Mão de Obra</span>
                     </div>
-                    {mostrarPrecosMateriais && (
-                      <div
-                        className={`font-semibold tabular-nums shrink-0 ${
-                          semPreco
-                            ? 'text-amber-700 dark:text-amber-400 text-xs'
-                            : 'text-[#111827] dark:text-slate-100'
-                        }`}
-                      >
-                        {semPreco ? 'Preço a consultar' : formatCurrency(sub)}
+                    <span className="text-sm font-bold text-[#111827] dark:text-slate-100 tabular-nums">
+                      {formatCurrency(grupo.subtotalMaoObra)}
+                    </span>
+                  </div>
+                  <div className="border border-slate-200 dark:border-slate-800 rounded-xl divide-y divide-slate-200 dark:divide-slate-800">
+                    {grupo.maoDeObra.length === 0 ? (
+                      <div className="px-4 py-3 text-sm text-slate-500 dark:text-slate-400">
+                        Nenhum item de serviço listado.
                       </div>
+                    ) : (
+                      grupo.maoDeObra.map((item, idx) => {
+                        const unit = Number(item.preco_unitario || 0);
+                        const sub =
+                          item.subtotal !== null && item.subtotal !== undefined
+                            ? Number(item.subtotal)
+                            : Number(item.quantidade || 0) * unit;
+                        return (
+                          <div
+                            key={item.id || idx}
+                            className="px-4 py-3 flex items-center justify-between gap-4 text-sm"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-medium text-[#111827] dark:text-slate-100">
+                                {item.descricao}
+                              </div>
+                              <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                                {formatNumber(item.quantidade, item.quantidade % 1 === 0 ? 0 : 2)}{' '}
+                                {item.unidade} × {formatCurrency(unit)}
+                              </div>
+                            </div>
+                            <div className="font-semibold text-[#111827] dark:text-slate-100 tabular-nums shrink-0">
+                              {formatCurrency(sub)}
+                            </div>
+                          </div>
+                        );
+                      })
                     )}
                   </div>
-                );
-              })
-            )}
-          </div>
+                </div>
 
-          {orcamento.status === 'aprovado' && (
-            <div className="p-4 sm:p-5 bg-slate-50 dark:bg-slate-900/70 border-t border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="text-sm font-semibold text-[#111827] dark:text-slate-100">
-                Exportar lista de materiais
+                {/* Materiais da categoria */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2 text-sm font-bold text-[#111827] dark:text-slate-100">
+                      <Package className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+                      <span>Materiais</span>
+                    </div>
+                    {mostrarPrecosMateriais && (
+                      <span className="text-sm font-bold text-[#111827] dark:text-slate-100 tabular-nums">
+                        {formatCurrency(grupo.subtotalMateriais)}
+                      </span>
+                    )}
+                  </div>
+                  <div className="border border-slate-200 dark:border-slate-800 rounded-xl divide-y divide-slate-200 dark:divide-slate-800">
+                    {grupo.materiais.length === 0 ? (
+                      <div className="px-4 py-3 text-sm text-slate-500 dark:text-slate-400">
+                        Nenhum material listado.
+                      </div>
+                    ) : (
+                      grupo.materiais.map((item, idx) => {
+                        const semPreco =
+                          item.preco_unitario === null || item.preco_unitario === undefined;
+                        const sub =
+                          item.subtotal !== null && item.subtotal !== undefined
+                            ? Number(item.subtotal)
+                            : Number(item.quantidade || 0) * Number(item.preco_unitario || 0);
+                        return (
+                          <div
+                            key={item.id || idx}
+                            className="px-4 py-3 flex items-center justify-between gap-4 text-sm"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-medium text-[#111827] dark:text-slate-100">
+                                {item.descricao}
+                              </div>
+                              <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                                {formatNumber(item.quantidade, item.quantidade % 1 === 0 ? 0 : 2)}{' '}
+                                {item.unidade}
+                                {mostrarPrecosMateriais && (
+                                  <>
+                                    {' '}
+                                    ×{' '}
+                                    {semPreco
+                                      ? 'preço a consultar'
+                                      : formatCurrency(Number(item.preco_unitario))}
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                            {mostrarPrecosMateriais && (
+                              <div
+                                className={`font-semibold tabular-nums shrink-0 ${
+                                  semPreco
+                                    ? 'text-amber-700 dark:text-amber-400 text-xs'
+                                    : 'text-[#111827] dark:text-slate-100'
+                                }`}
+                              >
+                                {semPreco ? 'Preço a consultar' : formatCurrency(sub)}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
               </div>
-              <div className="grid grid-cols-2 sm:flex items-center gap-2.5">
-                <button
-                  type="button"
-                  onClick={handleCopiarMateriais}
-                  className="min-h-[48px] px-4 rounded-xl bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
-                >
-                  {copiadoLista ? (
-                    <Check className="w-4 h-4" />
-                  ) : (
-                    <ClipboardCopy className="w-4 h-4" />
-                  )}
-                  <span>{copiadoLista ? 'Lista copiada!' : 'Copiar lista'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleBaixarMateriais}
-                  className="min-h-[48px] px-4 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
-                >
-                  <Download className="w-4 h-4" />
-                  <span>Baixar (.txt)</span>
-                </button>
+            </section>
+          );
+        })}
+
+        {/* Exportar lista completa de materiais quando aprovado */}
+        {orcamento.status === 'aprovado' && temMateriais && (
+          <section className="bg-white dark:bg-[#131924] border border-emerald-200 dark:border-emerald-800/70 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-[0_1px_3px_rgba(15,23,42,0.04)]">
+            <div>
+              <div className="text-sm font-bold text-[#111827] dark:text-slate-100">
+                Exportar lista completa de materiais
+              </div>
+              <div className="text-xs text-slate-500 dark:text-slate-400">
+                {grupos.length > 1
+                  ? 'Itens organizados por categoria para facilitar a compra'
+                  : 'Copie ou baixe a lista para consultar na loja'}
               </div>
             </div>
-          )}
-        </section>
+            <div className="grid grid-cols-2 sm:flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={handleCopiarMateriais}
+                className="min-h-[48px] px-4 rounded-xl bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+              >
+                {copiadoLista ? (
+                  <Check className="w-4 h-4" />
+                ) : (
+                  <ClipboardCopy className="w-4 h-4" />
+                )}
+                <span>{copiadoLista ? 'Lista copiada!' : 'Copiar lista'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleBaixarMateriais}
+                className="min-h-[48px] px-4 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+              >
+                <Download className="w-4 h-4" />
+                <span>Baixar (.txt)</span>
+              </button>
+            </div>
+          </section>
+        )}
 
         {orcamento.observacoes && (
           <section className="bg-white dark:bg-[#131924] border border-slate-200/90 dark:border-slate-800 rounded-2xl p-5 shadow-[0_1px_3px_rgba(15,23,42,0.04)]">

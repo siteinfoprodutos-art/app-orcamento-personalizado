@@ -18,12 +18,14 @@ import {DynamicCategoryIcon} from './DynamicCategoryIcon';
 import {DynamicFieldsRenderer} from './DynamicFieldsRenderer';
 import {
   criarEstadoInicialDadosCategoria,
+  extrairDadosPorCategoria,
+  extrairIdsCategoriasDoOrcamento,
   formatarDadosCategoriaParaExibicao,
   normalizarCamposJson,
   round2,
   validarDadosCategoria,
 } from '../lib/dynamicFields';
-import {formatCurrency, formatNumber, generatePublicToken, maskPhoneBR} from '../lib/format';
+import {formatCurrency, generatePublicToken, maskPhoneBR} from '../lib/format';
 import {getSupabase} from '../lib/supabase';
 import type {Categoria, ItemOrcamento, Orcamento, Perfil} from '../types/orcamento';
 
@@ -41,6 +43,7 @@ interface OrcamentoFormViewProps {
 
 interface MaterialEditavel {
   localId: string;
+  categoria: string;
   descricao: string;
   unidade: string;
   quantidade: number;
@@ -49,6 +52,7 @@ interface MaterialEditavel {
 
 interface MaoObraEditavel {
   localId: string;
+  categoria: string;
   descricao: string;
   unidade: string;
   quantidade: number;
@@ -57,10 +61,12 @@ interface MaoObraEditavel {
 
 interface RascunhoOrcamento {
   etapa: number;
-  categoriaId: string;
+  categoriaIds?: string[];
+  categoriaId?: string;
   clienteNome: string;
   clienteTelefone: string;
-  dadosCategoria: Record<string, unknown>;
+  dadosPorCategoria?: Record<string, Record<string, unknown>>;
+  dadosCategoria?: Record<string, unknown>;
   materiais: MaterialEditavel[];
   maoDeObra: MaoObraEditavel[];
   mostrarPrecosMateriais: boolean;
@@ -74,6 +80,28 @@ const ETAPAS = [
   {numero: 3, titulo: 'Materiais'},
   {numero: 4, titulo: 'Revisão'},
 ] as const;
+
+function criarMaterialVazio(categoria: string): MaterialEditavel {
+  return {
+    localId: crypto.randomUUID(),
+    categoria,
+    descricao: '',
+    unidade: 'un',
+    quantidade: 1,
+    preco_unitario: null,
+  };
+}
+
+function criarMaoObraVazia(categoria: string): MaoObraEditavel {
+  return {
+    localId: crypto.randomUUID(),
+    categoria,
+    descricao: '',
+    unidade: 'serviço',
+    quantidade: 1,
+    preco_unitario: 0,
+  };
+}
 
 export function OrcamentoFormView({
   userId,
@@ -93,31 +121,25 @@ export function OrcamentoFormView({
     return categorias.filter((c) => ids.includes(c.id));
   }, [categorias, perfil?.categorias_habilitadas]);
 
+  const apenasUmaCategoria = categoriasHabilitadas.length === 1;
+
   const [etapa, setEtapa] = useState(1);
-  const [categoriaId, setCategoriaId] = useState<string>(() => categoriasHabilitadas[0]?.id || '');
+  const [categoriaIds, setCategoriaIds] = useState<string[]>(() =>
+    categoriasHabilitadas[0] ? [categoriasHabilitadas[0].id] : [],
+  );
   const [clienteNome, setClienteNome] = useState('');
   const [clienteTelefone, setClienteTelefone] = useState('');
-  const [dadosCategoria, setDadosCategoria] = useState<Record<string, unknown>>({});
+  const [dadosPorCategoria, setDadosPorCategoria] = useState<
+    Record<string, Record<string, unknown>>
+  >({});
   const [mostrarPrecosMateriais, setMostrarPrecosMateriais] = useState(true);
   const [observacoes, setObservacoes] = useState('');
-  const [materiais, setMateriais] = useState<MaterialEditavel[]>([
-    {
-      localId: crypto.randomUUID(),
-      descricao: '',
-      unidade: 'un',
-      quantidade: 1,
-      preco_unitario: null,
-    },
-  ]);
-  const [maoDeObra, setMaoDeObra] = useState<MaoObraEditavel[]>([
-    {
-      localId: crypto.randomUUID(),
-      descricao: '',
-      unidade: 'serviço',
-      quantidade: 1,
-      preco_unitario: 0,
-    },
-  ]);
+  const [materiais, setMateriais] = useState<MaterialEditavel[]>(() =>
+    categoriasHabilitadas[0] ? [criarMaterialVazio(categoriasHabilitadas[0].id)] : [],
+  );
+  const [maoDeObra, setMaoDeObra] = useState<MaoObraEditavel[]>(() =>
+    categoriasHabilitadas[0] ? [criarMaoObraVazia(categoriasHabilitadas[0].id)] : [],
+  );
 
   const [rascunhoCarregado, setRascunhoCarregado] = useState(false);
   const [temRascunhoSalvo, setTemRascunhoSalvo] = useState(false);
@@ -126,52 +148,114 @@ export function OrcamentoFormView({
   const [erro, setErro] = useState<string | null>(null);
   const [duplicarMenuAberto, setDuplicarMenuAberto] = useState(false);
 
+  const garantirEstruturaCategoria = (
+    catId: string,
+    estadoDados: Record<string, Record<string, unknown>>,
+    estadoMats: MaterialEditavel[],
+    estadoServs: MaoObraEditavel[],
+  ) => {
+    const cat = categoriasHabilitadas.find((c) => c.id === catId);
+    const campos = cat ? normalizarCamposJson(cat.campos) : [];
+    const nextDados = {...estadoDados};
+    if (!nextDados[catId]) {
+      nextDados[catId] = criarEstadoInicialDadosCategoria(campos);
+    }
+    const nextMats = estadoMats.some((m) => m.categoria === catId)
+      ? estadoMats
+      : [...estadoMats, criarMaterialVazio(catId)];
+    const nextServs = estadoServs.some((s) => s.categoria === catId)
+      ? estadoServs
+      : [...estadoServs, criarMaoObraVazia(catId)];
+    return {nextDados, nextMats, nextServs};
+  };
+
   const aplicarDadosDeOrcamento = (base: Orcamento, iniciarNaEtapa = 1) => {
-    const catValida = categoriasHabilitadas.some((c) => c.id === base.categoria)
-      ? base.categoria
-      : categoriasHabilitadas[0]?.id || '';
-
     const itens = base.itens_orcamento || [];
-    const mats = itens
-      .filter((i) => i.tipo === 'material')
-      .map((i) => ({
-        localId: crypto.randomUUID(),
-        descricao: i.descricao,
-        unidade: i.unidade || 'un',
-        quantidade: Number(i.quantidade) || 1,
-        preco_unitario:
-          i.preco_unitario === null || i.preco_unitario === undefined
-            ? null
-            : Number(i.preco_unitario),
-      }));
+    const idsOriginais = extrairIdsCategoriasDoOrcamento(
+      base.categoria,
+      base.dados_categoria,
+      itens,
+      categorias,
+    );
+    const validIds = idsOriginais.filter((id) =>
+      categoriasHabilitadas.some((c) => c.id === id),
+    );
+    const finaisIds =
+      validIds.length > 0
+        ? validIds
+        : categoriasHabilitadas[0]
+          ? [categoriasHabilitadas[0].id]
+          : [];
 
-    const servs = itens
+    const dadosExtraidos = extrairDadosPorCategoria(
+      base.dados_categoria,
+      base.categoria,
+      categorias.map((c) => c.id),
+    );
+
+    const nextDados: Record<string, Record<string, unknown>> = {};
+    for (const id of finaisIds) {
+      const catObj = categoriasHabilitadas.find((c) => c.id === id);
+      const campos = catObj ? normalizarCamposJson(catObj.campos) : [];
+      nextDados[id] = dadosExtraidos[id]
+        ? {...dadosExtraidos[id]}
+        : criarEstadoInicialDadosCategoria(campos);
+    }
+
+    const defaultCat = finaisIds[0] || '';
+    const mats: MaterialEditavel[] = itens
+      .filter((i) => i.tipo === 'material')
+      .map((i) => {
+        const catItem =
+          i.categoria && finaisIds.includes(i.categoria) ? i.categoria : defaultCat;
+        return {
+          localId: crypto.randomUUID(),
+          categoria: catItem,
+          descricao: i.descricao,
+          unidade: i.unidade || 'un',
+          quantidade: Number(i.quantidade) || 1,
+          preco_unitario:
+            i.preco_unitario === null || i.preco_unitario === undefined
+              ? null
+              : Number(i.preco_unitario),
+        };
+      });
+
+    const servs: MaoObraEditavel[] = itens
       .filter((i) => i.tipo === 'mao_de_obra')
-      .map((i) => ({
-        localId: crypto.randomUUID(),
-        descricao: i.descricao,
-        unidade: i.unidade || 'serviço',
-        quantidade: Number(i.quantidade) || 1,
-        preco_unitario: Number(i.preco_unitario) || 0,
-      }));
+      .map((i) => {
+        const catItem =
+          i.categoria && finaisIds.includes(i.categoria) ? i.categoria : defaultCat;
+        return {
+          localId: crypto.randomUUID(),
+          categoria: catItem,
+          descricao: i.descricao,
+          unidade: i.unidade || 'serviço',
+          quantidade: Number(i.quantidade) || 1,
+          preco_unitario: Number(i.preco_unitario) || 0,
+        };
+      });
+
+    let filledMats = mats;
+    let filledServs = servs;
+    for (const id of finaisIds) {
+      if (!filledMats.some((m) => m.categoria === id)) {
+        filledMats = [...filledMats, criarMaterialVazio(id)];
+      }
+      if (!filledServs.some((s) => s.categoria === id)) {
+        filledServs = [...filledServs, criarMaoObraVazia(id)];
+      }
+    }
 
     setEtapa(iniciarNaEtapa);
-    setCategoriaId(catValida);
+    setCategoriaIds(finaisIds);
     setClienteNome(base.cliente_nome);
     setClienteTelefone(base.cliente_telefone);
-    setDadosCategoria(base.dados_categoria ? {...base.dados_categoria} : {});
+    setDadosPorCategoria(nextDados);
     setMostrarPrecosMateriais(base.mostrar_precos_materiais !== false);
     setObservacoes(base.observacoes || '');
-    setMateriais(
-      mats.length > 0
-        ? mats
-        : [{localId: crypto.randomUUID(), descricao: '', unidade: 'un', quantidade: 1, preco_unitario: null}],
-    );
-    setMaoDeObra(
-      servs.length > 0
-        ? servs
-        : [{localId: crypto.randomUUID(), descricao: '', unidade: 'serviço', quantidade: 1, preco_unitario: 0}],
-    );
+    setMateriais(filledMats);
+    setMaoDeObra(filledServs);
     setDuplicarMenuAberto(false);
     setErro(null);
   };
@@ -193,24 +277,53 @@ export function OrcamentoFormView({
           if (parsed.etapa && parsed.etapa >= 1 && parsed.etapa <= 4) {
             setEtapa(parsed.etapa);
           }
-          if (
+
+          let restoredIds: string[] = [];
+          if (Array.isArray(parsed.categoriaIds)) {
+            restoredIds = parsed.categoriaIds.filter((id) =>
+              categoriasHabilitadas.some((c) => c.id === id),
+            );
+          } else if (
             parsed.categoriaId &&
             categoriasHabilitadas.some((c) => c.id === parsed.categoriaId)
           ) {
-            setCategoriaId(parsed.categoriaId);
+            restoredIds = [parsed.categoriaId];
           }
+          if (restoredIds.length > 0) {
+            setCategoriaIds(restoredIds);
+          }
+
+          const fallbackCat = restoredIds[0] || categoriasHabilitadas[0]?.id || '';
+
+          if (parsed.dadosPorCategoria && typeof parsed.dadosPorCategoria === 'object') {
+            setDadosPorCategoria(parsed.dadosPorCategoria);
+          } else if (
+            parsed.dadosCategoria &&
+            typeof parsed.dadosCategoria === 'object' &&
+            fallbackCat
+          ) {
+            setDadosPorCategoria({[fallbackCat]: parsed.dadosCategoria});
+          }
+
           if (typeof parsed.clienteNome === 'string') setClienteNome(parsed.clienteNome);
           if (typeof parsed.clienteTelefone === 'string') {
             setClienteTelefone(parsed.clienteTelefone);
           }
-          if (parsed.dadosCategoria && typeof parsed.dadosCategoria === 'object') {
-            setDadosCategoria(parsed.dadosCategoria);
-          }
           if (Array.isArray(parsed.materiais) && parsed.materiais.length > 0) {
-            setMateriais(parsed.materiais);
+            setMateriais(
+              parsed.materiais.map((m) => ({
+                ...m,
+                categoria: m.categoria || fallbackCat,
+              })),
+            );
           }
           if (Array.isArray(parsed.maoDeObra) && parsed.maoDeObra.length > 0) {
-            setMaoDeObra(parsed.maoDeObra);
+            setMaoDeObra(
+              parsed.maoDeObra.map((s) => ({
+                ...s,
+                categoria: s.categoria || fallbackCat,
+              })),
+            );
           }
           if (typeof parsed.mostrarPrecosMateriais === 'boolean') {
             setMostrarPrecosMateriais(parsed.mostrarPrecosMateriais);
@@ -227,40 +340,92 @@ export function OrcamentoFormView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [orcamentoInicialParaDuplicar, draftKey]);
 
+  // Mantém seleção sincronizada com categorias habilitadas do perfil
   useEffect(() => {
     if (categoriasHabilitadas.length === 0) {
-      setCategoriaId('');
+      setCategoriaIds([]);
       return;
     }
-    if (!categoriasHabilitadas.some((c) => c.id === categoriaId)) {
-      setCategoriaId(categoriasHabilitadas[0].id);
+
+    if (apenasUmaCategoria) {
+      const unicaId = categoriasHabilitadas[0].id;
+      if (categoriaIds.length !== 1 || categoriaIds[0] !== unicaId) {
+        setCategoriaIds([unicaId]);
+      }
+      return;
     }
-  }, [categoriasHabilitadas, categoriaId]);
 
-  const categoriaSelecionada = useMemo(
-    () => categoriasHabilitadas.find((c) => c.id === categoriaId) || null,
-    [categoriasHabilitadas, categoriaId],
+    const validos = categoriaIds.filter((id) =>
+      categoriasHabilitadas.some((c) => c.id === id),
+    );
+    if (validos.length === 0) {
+      setCategoriaIds([categoriasHabilitadas[0].id]);
+    } else if (validos.length !== categoriaIds.length) {
+      setCategoriaIds(validos);
+    }
+  }, [categoriasHabilitadas, apenasUmaCategoria, categoriaIds]);
+
+  const categoriasSelecionadas = useMemo(
+    () =>
+      categoriaIds
+        .map((id) => categoriasHabilitadas.find((c) => c.id === id))
+        .filter((c): c is Categoria => Boolean(c)),
+    [categoriaIds, categoriasHabilitadas],
   );
 
-  const camposCategoria = useMemo(
-    () => (categoriaSelecionada ? normalizarCamposJson(categoriaSelecionada.campos) : []),
-    [categoriaSelecionada],
-  );
-
-  // Preenche valores padrão quando troca para uma categoria ainda sem respostas
-  const handleTrocarCategoria = (novoId: string) => {
-    setCategoriaId(novoId);
-    const cat = categoriasHabilitadas.find((c) => c.id === novoId);
-    const campos = cat ? normalizarCamposJson(cat.campos) : [];
-    setDadosCategoria(criarEstadoInicialDadosCategoria(campos));
-  };
-
+  // Garante campos padrão e ao menos 1 linha de mão de obra/material por categoria selecionada
   useEffect(() => {
-    if (!rascunhoCarregado || !categoriaSelecionada) return;
-    if (Object.keys(dadosCategoria).length === 0 && camposCategoria.length > 0) {
-      setDadosCategoria(criarEstadoInicialDadosCategoria(camposCategoria));
+    if (!rascunhoCarregado || categoriasSelecionadas.length === 0) return;
+
+    let alterouDados = false;
+    const nextDados = {...dadosPorCategoria};
+    let nextMats = materiais;
+    let nextServs = maoDeObra;
+    let alterouMats = false;
+    let alterouServs = false;
+
+    for (const cat of categoriasSelecionadas) {
+      if (!nextDados[cat.id]) {
+        const campos = normalizarCamposJson(cat.campos);
+        nextDados[cat.id] = criarEstadoInicialDadosCategoria(campos);
+        alterouDados = true;
+      }
+      if (!nextMats.some((m) => m.categoria === cat.id)) {
+        nextMats = [...nextMats, criarMaterialVazio(cat.id)];
+        alterouMats = true;
+      }
+      if (!nextServs.some((s) => s.categoria === cat.id)) {
+        nextServs = [...nextServs, criarMaoObraVazia(cat.id)];
+        alterouServs = true;
+      }
     }
-  }, [rascunhoCarregado, categoriaSelecionada, camposCategoria, dadosCategoria]);
+
+    if (alterouDados) setDadosPorCategoria(nextDados);
+    if (alterouMats) setMateriais(nextMats);
+    if (alterouServs) setMaoDeObra(nextServs);
+  }, [rascunhoCarregado, categoriasSelecionadas, dadosPorCategoria, materiais, maoDeObra]);
+
+  const handleToggleCategoria = (catId: string) => {
+    setErro(null);
+    if (categoriaIds.includes(catId)) {
+      if (categoriaIds.length === 1) {
+        setErro('Selecione pelo menos uma categoria para o orçamento.');
+        return;
+      }
+      setCategoriaIds((prev) => prev.filter((id) => id !== catId));
+    } else {
+      const {nextDados, nextMats, nextServs} = garantirEstruturaCategoria(
+        catId,
+        dadosPorCategoria,
+        materiais,
+        maoDeObra,
+      );
+      setDadosPorCategoria(nextDados);
+      setMateriais(nextMats);
+      setMaoDeObra(nextServs);
+      setCategoriaIds((prev) => [...prev, catId]);
+    }
+  };
 
   // Salva rascunho automaticamente a cada mudança
   useEffect(() => {
@@ -268,10 +433,10 @@ export function OrcamentoFormView({
     try {
       const payload: RascunhoOrcamento = {
         etapa,
-        categoriaId,
+        categoriaIds,
         clienteNome,
         clienteTelefone,
-        dadosCategoria,
+        dadosPorCategoria,
         materiais,
         maoDeObra,
         mostrarPrecosMateriais,
@@ -287,10 +452,10 @@ export function OrcamentoFormView({
     rascunhoCarregado,
     draftKey,
     etapa,
-    categoriaId,
+    categoriaIds,
     clienteNome,
     clienteTelefone,
-    dadosCategoria,
+    dadosPorCategoria,
     materiais,
     maoDeObra,
     mostrarPrecosMateriais,
@@ -299,77 +464,95 @@ export function OrcamentoFormView({
 
   const limparRascunho = () => {
     window.localStorage.removeItem(draftKey);
+    const primeiraId = categoriasHabilitadas[0]?.id || '';
+    const primeiraCat = categoriasHabilitadas[0];
+    const campos = primeiraCat ? normalizarCamposJson(primeiraCat.campos) : [];
+
     setEtapa(1);
+    setCategoriaIds(primeiraId ? [primeiraId] : []);
     setClienteNome('');
     setClienteTelefone('');
-    setDadosCategoria(criarEstadoInicialDadosCategoria(camposCategoria));
-    setMateriais([
-      {
-        localId: crypto.randomUUID(),
-        descricao: '',
-        unidade: 'un',
-        quantidade: 1,
-        preco_unitario: null,
-      },
-    ]);
-    setMaoDeObra([
-      {
-        localId: crypto.randomUUID(),
-        descricao: '',
-        unidade: 'serviço',
-        quantidade: 1,
-        preco_unitario: 0,
-      },
-    ]);
+    setDadosPorCategoria(
+      primeiraId ? {[primeiraId]: criarEstadoInicialDadosCategoria(campos)} : {},
+    );
+    setMateriais(primeiraId ? [criarMaterialVazio(primeiraId)] : []);
+    setMaoDeObra(primeiraId ? [criarMaoObraVazia(primeiraId)] : []);
     setMostrarPrecosMateriais(true);
     setObservacoes('');
     setTemRascunhoSalvo(false);
     setErro(null);
   };
 
-  const totalMateriais = useMemo(
-    () =>
-      round2(
-        materiais.reduce((acc, item) => {
+  // Cálculos apenas dos itens pertencentes às categorias selecionadas
+  const resumosPorCategoria = useMemo(() => {
+    return categoriasSelecionadas.map((cat) => {
+      const matsCat = materiais.filter((m) => m.categoria === cat.id);
+      const servsCat = maoDeObra.filter((s) => s.categoria === cat.id);
+
+      const subtotalMateriais = round2(
+        matsCat.reduce((acc, item) => {
           if (item.preco_unitario === null || item.preco_unitario === undefined) return acc;
           return acc + (Number(item.quantidade) || 0) * item.preco_unitario;
         }, 0),
-      ),
-    [materiais],
-  );
-
-  const itensMateriaisSemPreco = useMemo(
-    () =>
-      materiais.filter(
-        (m) =>
-          m.descricao.trim() !== '' &&
-          (m.preco_unitario === null || m.preco_unitario === undefined),
-      ).length,
-    [materiais],
-  );
-
-  const totalMaoObra = useMemo(
-    () =>
-      round2(
-        maoDeObra.reduce(
+      );
+      const subtotalMaoObra = round2(
+        servsCat.reduce(
           (acc, item) => acc + (Number(item.quantidade) || 0) * (Number(item.preco_unitario) || 0),
           0,
         ),
-      ),
-    [maoDeObra],
+      );
+      const materiaisSemPreco = matsCat.filter(
+        (m) =>
+          m.descricao.trim() !== '' &&
+          (m.preco_unitario === null || m.preco_unitario === undefined),
+      ).length;
+
+      return {
+        categoria: cat,
+        materiais: matsCat,
+        maoDeObra: servsCat,
+        materiaisPreenchidos: matsCat.filter((m) => m.descricao.trim() !== ''),
+        maoDeObraPreenchida: servsCat.filter((s) => s.descricao.trim() !== ''),
+        subtotalMateriais,
+        subtotalMaoObra,
+        subtotalTotal: round2(subtotalMateriais + subtotalMaoObra),
+        materiaisSemPreco,
+        camposResumo: formatarDadosCategoriaParaExibicao(dadosPorCategoria[cat.id] || {}, cat),
+      };
+    });
+  }, [categoriasSelecionadas, materiais, maoDeObra, dadosPorCategoria]);
+
+  const totalMateriais = useMemo(
+    () => round2(resumosPorCategoria.reduce((acc, r) => acc + r.subtotalMateriais, 0)),
+    [resumosPorCategoria],
+  );
+
+  const totalMaoObra = useMemo(
+    () => round2(resumosPorCategoria.reduce((acc, r) => acc + r.subtotalMaoObra, 0)),
+    [resumosPorCategoria],
   );
 
   const valorTotal = round2(totalMateriais + totalMaoObra);
 
   const validarEtapa = (numEtapa: number): string | null => {
     if (numEtapa === 1) {
-      if (!categoriaSelecionada) return 'Escolha uma categoria de serviço.';
+      if (categoriasSelecionadas.length === 0) {
+        return 'Escolha pelo menos uma categoria de serviço.';
+      }
       if (!clienteNome.trim()) return 'Informe o nome do cliente.';
       if (!clienteTelefone.trim()) return 'Informe o telefone ou WhatsApp do cliente.';
     }
     if (numEtapa === 2) {
-      const erroCampos = validarDadosCategoria(camposCategoria, dadosCategoria);
-      if (erroCampos) return erroCampos;
+      for (const cat of categoriasSelecionadas) {
+        const campos = normalizarCamposJson(cat.campos);
+        const dados = dadosPorCategoria[cat.id] || {};
+        const erroCampos = validarDadosCategoria(campos, dados);
+        if (erroCampos) {
+          return categoriasSelecionadas.length > 1
+            ? `${cat.nome}: ${erroCampos}`
+            : erroCampos;
+        }
+      }
     }
     return null;
   };
@@ -406,23 +589,29 @@ export function OrcamentoFormView({
       setErro(err2);
       return;
     }
-    if (!categoriaSelecionada) return;
+    if (categoriasSelecionadas.length === 0) return;
 
     setSalvando(true);
     try {
       const supabase = getSupabase();
       const tokenPublico = generatePublicToken();
 
+      // Agrupa respostas em orcamentos.dados_categoria pelo id da categoria
+      const dadosAgrupados: Record<string, Record<string, unknown>> = {};
+      for (const cat of categoriasSelecionadas) {
+        dadosAgrupados[cat.id] = dadosPorCategoria[cat.id] || {};
+      }
+
       const {data: orcamentoCriado, error: orcError} = await supabase
         .from('orcamentos')
         .insert({
           profissional_id: userId,
-          categoria: categoriaSelecionada.id,
+          categoria: categoriasSelecionadas[0].id,
           token_publico: tokenPublico,
           cliente_nome: clienteNome.trim(),
           cliente_telefone: clienteTelefone.trim(),
           status: 'pendente',
-          dados_categoria: dadosCategoria,
+          dados_categoria: dadosAgrupados,
           mostrar_precos_materiais: mostrarPrecosMateriais,
           total_materiais: totalMateriais,
           total_mao_obra: totalMaoObra,
@@ -434,45 +623,55 @@ export function OrcamentoFormView({
 
       if (orcError) throw orcError;
 
-      const itensParaInserir: Omit<ItemOrcamento, 'id'>[] = [
-        ...materiais
-          .filter((m) => m.descricao.trim() !== '')
-          .map((m, idx) => {
-            const qtd = Math.max(0, Number(m.quantidade) || 0);
-            const preco =
-              m.preco_unitario === null || m.preco_unitario === undefined
-                ? null
-                : Math.max(0, Number(m.preco_unitario));
-            return {
-              orcamento_id: orcamentoCriado.id,
-              profissional_id: userId,
-              tipo: 'material' as const,
-              descricao: m.descricao.trim(),
-              unidade: m.unidade.trim() || 'un',
-              quantidade: qtd,
-              preco_unitario: preco,
-              subtotal: preco === null ? null : round2(qtd * preco),
-              ordem: idx,
-            };
-          }),
-        ...maoDeObra
-          .filter((m) => m.descricao.trim() !== '')
-          .map((m, idx) => {
-            const qtd = Math.max(0, Number(m.quantidade) || 0);
-            const preco = Math.max(0, Number(m.preco_unitario) || 0);
-            return {
-              orcamento_id: orcamentoCriado.id,
-              profissional_id: userId,
-              tipo: 'mao_de_obra' as const,
-              descricao: m.descricao.trim(),
-              unidade: m.unidade.trim() || 'un',
-              quantidade: qtd,
-              preco_unitario: preco,
-              subtotal: round2(qtd * preco),
-              ordem: 100 + idx,
-            };
-          }),
-      ];
+      // Cada item de itens_orcamento guarda sua coluna categoria
+      const itensParaInserir: Omit<ItemOrcamento, 'id'>[] = [];
+      let ordemMat = 0;
+      let ordemServ = 100;
+
+      for (const cat of categoriasSelecionadas) {
+        const matsCat = materiais.filter(
+          (m) => m.categoria === cat.id && m.descricao.trim() !== '',
+        );
+        for (const m of matsCat) {
+          const qtd = Math.max(0, Number(m.quantidade) || 0);
+          const preco =
+            m.preco_unitario === null || m.preco_unitario === undefined
+              ? null
+              : Math.max(0, Number(m.preco_unitario));
+          itensParaInserir.push({
+            orcamento_id: orcamentoCriado.id,
+            profissional_id: userId,
+            categoria: cat.id,
+            tipo: 'material',
+            descricao: m.descricao.trim(),
+            unidade: m.unidade.trim() || 'un',
+            quantidade: qtd,
+            preco_unitario: preco,
+            subtotal: preco === null ? null : round2(qtd * preco),
+            ordem: ordemMat++,
+          });
+        }
+
+        const servsCat = maoDeObra.filter(
+          (s) => s.categoria === cat.id && s.descricao.trim() !== '',
+        );
+        for (const s of servsCat) {
+          const qtd = Math.max(0, Number(s.quantidade) || 0);
+          const preco = Math.max(0, Number(s.preco_unitario) || 0);
+          itensParaInserir.push({
+            orcamento_id: orcamentoCriado.id,
+            profissional_id: userId,
+            categoria: cat.id,
+            tipo: 'mao_de_obra',
+            descricao: s.descricao.trim(),
+            unidade: s.unidade.trim() || 'un',
+            quantidade: qtd,
+            preco_unitario: preco,
+            subtotal: round2(qtd * preco),
+            ordem: ordemServ++,
+          });
+        }
+      }
 
       let itensSalvos: ItemOrcamento[] = [];
       if (itensParaInserir.length > 0) {
@@ -490,11 +689,9 @@ export function OrcamentoFormView({
         {...(orcamentoCriado as Orcamento), itens_orcamento: itensSalvos},
         itensSalvos,
       );
-    } catch (err) {
+    } catch {
       setErro(
-        err instanceof Error
-          ? err.message
-          : 'Não foi possível salvar o orçamento. Tente novamente.',
+        'Não foi possível salvar o orçamento agora. Verifique sua conexão e tente novamente.',
       );
     } finally {
       setSalvando(false);
@@ -538,13 +735,6 @@ export function OrcamentoFormView({
     );
   }
 
-  const camposResumo = formatarDadosCategoriaParaExibicao(
-    dadosCategoria,
-    categoriaSelecionada || undefined,
-  );
-  const materiaisPreenchidos = materiais.filter((m) => m.descricao.trim() !== '');
-  const maoDeObraPreenchida = maoDeObra.filter((m) => m.descricao.trim() !== '');
-
   return (
     <div className="max-w-3xl mx-auto space-y-5 pb-32 md:pb-28">
       {/* Cabeçalho do Wizard */}
@@ -562,10 +752,12 @@ export function OrcamentoFormView({
             <h1 className="text-xl sm:text-2xl font-bold text-[#111827] dark:text-slate-100 truncate">
               Novo Orçamento
             </h1>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              {temRascunhoSalvo
-                ? 'Rascunho salvo automaticamente'
-                : `Etapa ${etapa} de 4 · ${ETAPAS[etapa - 1].titulo}`}
+            <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+              {apenasUmaCategoria
+                ? `${categoriasHabilitadas[0].nome} · Etapa ${etapa} de 4`
+                : temRascunhoSalvo
+                  ? 'Rascunho salvo automaticamente'
+                  : `Etapa ${etapa} de 4 · ${ETAPAS[etapa - 1].titulo}`}
             </p>
           </div>
         </div>
@@ -699,54 +891,9 @@ export function OrcamentoFormView({
           transition={{duration: 0.2, ease: [0.16, 1, 0.3, 1]}}
           className="space-y-5"
         >
-          {/* PASSO 1: CLIENTE E CATEGORIA */}
+          {/* PASSO 1: CLIENTE (e seleção múltipla de categorias quando o profissional tem > 1) */}
           {etapa === 1 && (
             <>
-              <section className="bg-white dark:bg-[#131924] border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 sm:p-6 space-y-4 shadow-[0_1px_3px_rgba(17,24,39,0.04)]">
-                <div>
-                  <h2 className="text-base font-bold text-[#111827] dark:text-slate-100">
-                    Categoria do serviço
-                  </h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Exibindo as categorias habilitadas no seu perfil
-                  </p>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  {categoriasHabilitadas.map((cat) => {
-                    const selecionada = cat.id === categoriaId;
-                    return (
-                      <button
-                        key={cat.id}
-                        type="button"
-                        onClick={() => handleTrocarCategoria(cat.id)}
-                        className={`min-h-[56px] px-4 py-3 rounded-xl border text-left flex items-center justify-between gap-2 transition-all active:scale-[0.99] cursor-pointer ${
-                          selecionada
-                            ? 'bg-teal-50 dark:bg-teal-950/40 border-teal-700 dark:border-teal-500 text-teal-950 dark:text-teal-100'
-                            : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-[#111827] dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
-                        }`}
-                      >
-                        <span className="flex items-center gap-3 min-w-0">
-                          <span
-                            className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
-                              selecionada
-                                ? 'bg-teal-700 dark:bg-teal-500 text-white'
-                                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                            }`}
-                          >
-                            <DynamicCategoryIcon icone={cat.icone} className="w-4 h-4" />
-                          </span>
-                          <span className="text-sm font-semibold truncate">{cat.nome}</span>
-                        </span>
-                        {selecionada && (
-                          <Check className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              </section>
-
               <section className="bg-white dark:bg-[#131924] border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 sm:p-6 space-y-4 shadow-[0_1px_3px_rgba(17,24,39,0.04)]">
                 <h2 className="text-base font-bold text-[#111827] dark:text-slate-100">
                   Dados do cliente
@@ -790,217 +937,287 @@ export function OrcamentoFormView({
                   </div>
                 </div>
               </section>
-            </>
-          )}
 
-          {/* PASSO 2: DETALHES DO SERVIÇO + MÃO DE OBRA */}
-          {etapa === 2 && (
-            <>
-              {categoriaSelecionada && (
+              {/* Só mostra a escolha de categoria se o profissional atender mais de uma */}
+              {!apenasUmaCategoria && (
                 <section className="bg-white dark:bg-[#131924] border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 sm:p-6 space-y-4 shadow-[0_1px_3px_rgba(17,24,39,0.04)]">
-                  <div>
-                    <h2 className="text-base font-bold text-[#111827] dark:text-slate-100">
-                      Especificações de {categoriaSelecionada.nome}
-                    </h2>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
-                      Campos opcionais podem ficar em branco
-                    </p>
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <h2 className="text-base font-bold text-[#111827] dark:text-slate-100">
+                        Categorias deste orçamento
+                      </h2>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                        Escolha uma ou mais categorias habilitadas no seu perfil (ex.: pintura +
+                        elétrica na mesma obra)
+                      </p>
+                    </div>
+                    <span className="text-xs font-semibold text-teal-700 dark:text-teal-400 tabular-nums shrink-0 pt-0.5">
+                      {categoriaIds.length}{' '}
+                      {categoriaIds.length === 1 ? 'marcada' : 'marcadas'}
+                    </span>
                   </div>
-                  <DynamicFieldsRenderer
-                    campos={camposCategoria}
-                    dados={dadosCategoria}
-                    onChange={setDadosCategoria}
-                  />
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {categoriasHabilitadas.map((cat) => {
+                      const selecionada = categoriaIds.includes(cat.id);
+                      return (
+                        <button
+                          key={cat.id}
+                          type="button"
+                          aria-pressed={selecionada}
+                          onClick={() => handleToggleCategoria(cat.id)}
+                          className={`min-h-[56px] px-4 py-3 rounded-xl border text-left flex items-center justify-between gap-2 transition-all active:scale-[0.99] cursor-pointer ${
+                            selecionada
+                              ? 'bg-teal-50 dark:bg-teal-950/40 border-teal-700 dark:border-teal-500 text-teal-950 dark:text-teal-100'
+                              : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-[#111827] dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          <span className="flex items-center gap-3 min-w-0">
+                            <span
+                              className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
+                                selecionada
+                                  ? 'bg-teal-700 dark:bg-teal-500 text-white'
+                                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                              }`}
+                            >
+                              <DynamicCategoryIcon icone={cat.icone} className="w-4 h-4" />
+                            </span>
+                            <span className="text-sm font-semibold truncate">{cat.nome}</span>
+                          </span>
+                          <span
+                            className={`w-6 h-6 rounded-md border flex items-center justify-center shrink-0 ${
+                              selecionada
+                                ? 'bg-teal-700 dark:bg-teal-500 border-teal-700 dark:border-teal-500 text-white'
+                                : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900'
+                            }`}
+                          >
+                            {selecionada && <Check className="w-4 h-4" />}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </section>
               )}
-
-              <section className="bg-white dark:bg-[#131924] border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 sm:p-6 space-y-4 shadow-[0_1px_3px_rgba(17,24,39,0.04)]">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h2 className="text-base font-bold text-[#111827] dark:text-slate-100">
-                      Mão de Obra
-                    </h2>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
-                      Serviços executados e valores cobrados
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setMaoDeObra((prev) => [
-                        ...prev,
-                        {
-                          localId: crypto.randomUUID(),
-                          descricao: '',
-                          unidade: 'serviço',
-                          quantidade: 1,
-                          preco_unitario: 0,
-                        },
-                      ])
-                    }
-                    className="min-h-[48px] px-4 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-[#111827] dark:text-slate-100 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
-                  >
-                    <Plus className="w-4 h-4" />
-                    <span>Adicionar serviço</span>
-                  </button>
-                </div>
-
-                <div className="space-y-3">
-                  {maoDeObra.map((item, idx) => {
-                    const sub =
-                      (Number(item.quantidade) || 0) * (Number(item.preco_unitario) || 0);
-                    return (
-                      <div
-                        key={item.localId}
-                        className="border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 space-y-3 bg-slate-50/70 dark:bg-slate-900/50"
-                      >
-                        <div className="flex items-center gap-2">
-                          <input
-                            type="text"
-                            aria-label={`Descrição do serviço ${idx + 1}`}
-                            value={item.descricao}
-                            onChange={(e) =>
-                              setMaoDeObra((prev) =>
-                                prev.map((m) =>
-                                  m.localId === item.localId
-                                    ? {...m, descricao: e.target.value}
-                                    : m,
-                                ),
-                              )
-                            }
-                            placeholder="Ex: Execução do serviço, instalação, acabamento..."
-                            className="flex-1 min-h-[48px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm text-[#111827] dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600"
-                          />
-                          {maoDeObra.length > 1 && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setMaoDeObra((prev) =>
-                                  prev.filter((m) => m.localId !== item.localId),
-                                )
-                              }
-                              aria-label="Remover serviço"
-                              className="min-h-[48px] min-w-[48px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-rose-50 dark:hover:bg-rose-950/50 text-slate-500 hover:text-rose-600 flex items-center justify-center cursor-pointer transition-colors"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          )}
-                        </div>
-
-                        <div className="grid grid-cols-12 gap-2.5 items-end">
-                          <div className="col-span-4 sm:col-span-3">
-                            <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                              Qtd.
-                            </label>
-                            <input
-                              type="number"
-                              step="0.01"
-                              min="0"
-                              inputMode="decimal"
-                              value={item.quantidade}
-                              onChange={(e) =>
-                                setMaoDeObra((prev) =>
-                                  prev.map((m) =>
-                                    m.localId === item.localId
-                                      ? {
-                                          ...m,
-                                          quantidade: Math.max(0, parseFloat(e.target.value) || 0),
-                                        }
-                                      : m,
-                                  ),
-                                )
-                              }
-                              className="w-full min-h-[48px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm text-[#111827] dark:text-slate-100 tabular-nums focus:outline-none focus:ring-2 focus:ring-teal-600"
-                            />
-                          </div>
-                          <div className="col-span-3 sm:col-span-2">
-                            <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                              Un.
-                            </label>
-                            <input
-                              type="text"
-                              value={item.unidade}
-                              onChange={(e) =>
-                                setMaoDeObra((prev) =>
-                                  prev.map((m) =>
-                                    m.localId === item.localId ? {...m, unidade: e.target.value} : m,
-                                  ),
-                                )
-                              }
-                              className="w-full min-h-[48px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm text-[#111827] dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600"
-                            />
-                          </div>
-                          <div className="col-span-5 sm:col-span-4">
-                            <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                              Valor unitário
-                            </label>
-                            <CurrencyInput
-                              value={item.preco_unitario}
-                              onChange={(val) =>
-                                setMaoDeObra((prev) =>
-                                  prev.map((m) =>
-                                    m.localId === item.localId ? {...m, preco_unitario: val ?? 0} : m,
-                                  ),
-                                )
-                              }
-                            />
-                          </div>
-                          <div className="col-span-12 sm:col-span-3 text-right sm:pb-3">
-                            <span className="text-xs text-slate-500 dark:text-slate-400 sm:hidden mr-2">
-                              Subtotal:
-                            </span>
-                            <span className="text-sm font-bold text-[#111827] dark:text-slate-100 tabular-nums">
-                              {formatCurrency(sub)}
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </section>
             </>
           )}
 
-          {/* PASSO 3: MATERIAIS */}
-          {etapa === 3 && (
-            <section className="bg-white dark:bg-[#131924] border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 sm:p-6 space-y-4 shadow-[0_1px_3px_rgba(17,24,39,0.04)]">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-base font-bold text-[#111827] dark:text-slate-100">
-                    Lista de Materiais
-                  </h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Preço unitário é opcional — deixe vazio para &quot;preço a consultar&quot;
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setMateriais((prev) => [
-                      ...prev,
-                      {
-                        localId: crypto.randomUUID(),
-                        descricao: '',
-                        unidade: 'un',
-                        quantidade: 1,
-                        preco_unitario: null,
-                      },
-                    ])
-                  }
-                  className="min-h-[48px] px-4 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-[#111827] dark:text-slate-100 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>Adicionar material</span>
-                </button>
-              </div>
+          {/* PASSO 2: FORMULÁRIO + MÃO DE OBRA POR CATEGORIA (uma seção própria para cada) */}
+          {etapa === 2 && (
+            <div className="space-y-5">
+              {resumosPorCategoria.map((grupo) => {
+                const cat = grupo.categoria;
+                const camposCat = normalizarCamposJson(cat.campos);
+                const dadosCat = dadosPorCategoria[cat.id] || {};
+                const servsCat = grupo.maoDeObra;
 
-              <div className="flex items-center justify-between gap-4 p-4 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800">
-                <div className="flex items-center gap-2.5 min-w-0">
+                return (
+                  <section
+                    key={cat.id}
+                    className="bg-white dark:bg-[#131924] border border-slate-200/80 dark:border-slate-800 rounded-2xl overflow-hidden shadow-[0_1px_3px_rgba(17,24,39,0.04)]"
+                  >
+                    {/* Cabeçalho da seção da categoria */}
+                    <div className="px-5 py-4 bg-slate-50/80 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-9 h-9 rounded-xl bg-teal-700 dark:bg-teal-600 text-white flex items-center justify-center shrink-0">
+                          <DynamicCategoryIcon icone={cat.icone} className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <h2 className="text-base font-bold text-[#111827] dark:text-slate-100 truncate">
+                            {cat.nome}
+                          </h2>
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
+                            Especificações e mão de obra
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="text-right shrink-0">
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Mão de obra
+                        </div>
+                        <div className="text-sm sm:text-base font-bold text-teal-700 dark:text-teal-400 tabular-nums">
+                          {formatCurrency(grupo.subtotalMaoObra)}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="p-5 sm:p-6 space-y-6">
+                      {/* Formulário dinâmico da categoria */}
+                      {camposCat.length > 0 && (
+                        <div className="space-y-3">
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
+                            Campos opcionais podem ficar em branco
+                          </p>
+                          <DynamicFieldsRenderer
+                            campos={camposCat}
+                            dados={dadosCat}
+                            onChange={(novosDados) =>
+                              setDadosPorCategoria((prev) => ({
+                                ...prev,
+                                [cat.id]: novosDados,
+                              }))
+                            }
+                          />
+                        </div>
+                      )}
+
+                      {/* Mão de obra desta categoria */}
+                      <div className="space-y-3 pt-4 border-t border-slate-100 dark:border-slate-800">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <h3 className="text-sm font-bold text-[#111827] dark:text-slate-100">
+                            Mão de obra — {cat.nome}
+                          </h3>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setMaoDeObra((prev) => [...prev, criarMaoObraVazia(cat.id)])
+                            }
+                            className="min-h-[48px] px-4 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-[#111827] dark:text-slate-100 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
+                          >
+                            <Plus className="w-4 h-4" />
+                            <span>Adicionar serviço</span>
+                          </button>
+                        </div>
+
+                        <div className="space-y-3">
+                          {servsCat.map((item, idx) => {
+                            const sub =
+                              (Number(item.quantidade) || 0) * (Number(item.preco_unitario) || 0);
+                            return (
+                              <div
+                                key={item.localId}
+                                className="border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 space-y-3 bg-slate-50/70 dark:bg-slate-900/50"
+                              >
+                                <div className="flex items-center gap-2">
+                                  <input
+                                    type="text"
+                                    aria-label={`Descrição do serviço ${idx + 1} de ${cat.nome}`}
+                                    value={item.descricao}
+                                    onChange={(e) =>
+                                      setMaoDeObra((prev) =>
+                                        prev.map((m) =>
+                                          m.localId === item.localId
+                                            ? {...m, descricao: e.target.value}
+                                            : m,
+                                        ),
+                                      )
+                                    }
+                                    placeholder={`Ex: Execução de ${cat.nome.toLowerCase()}, instalação, acabamento...`}
+                                    className="flex-1 min-h-[48px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm text-[#111827] dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600"
+                                  />
+                                  {servsCat.length > 1 && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setMaoDeObra((prev) =>
+                                          prev.filter((m) => m.localId !== item.localId),
+                                        )
+                                      }
+                                      aria-label="Remover serviço"
+                                      className="min-h-[48px] min-w-[48px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-rose-50 dark:hover:bg-rose-950/50 text-slate-500 hover:text-rose-600 flex items-center justify-center cursor-pointer transition-colors"
+                                    >
+                                      <Trash2 className="w-4 h-4" />
+                                    </button>
+                                  )}
+                                </div>
+
+                                <div className="grid grid-cols-12 gap-2.5 items-end">
+                                  <div className="col-span-4 sm:col-span-3">
+                                    <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                                      Qtd.
+                                    </label>
+                                    <input
+                                      type="number"
+                                      step="0.01"
+                                      min="0"
+                                      inputMode="decimal"
+                                      value={item.quantidade}
+                                      onChange={(e) =>
+                                        setMaoDeObra((prev) =>
+                                          prev.map((m) =>
+                                            m.localId === item.localId
+                                              ? {
+                                                  ...m,
+                                                  quantidade: Math.max(
+                                                    0,
+                                                    parseFloat(e.target.value) || 0,
+                                                  ),
+                                                }
+                                              : m,
+                                          ),
+                                        )
+                                      }
+                                      className="w-full min-h-[48px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm text-[#111827] dark:text-slate-100 tabular-nums focus:outline-none focus:ring-2 focus:ring-teal-600"
+                                    />
+                                  </div>
+                                  <div className="col-span-3 sm:col-span-2">
+                                    <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                                      Un.
+                                    </label>
+                                    <input
+                                      type="text"
+                                      value={item.unidade}
+                                      onChange={(e) =>
+                                        setMaoDeObra((prev) =>
+                                          prev.map((m) =>
+                                            m.localId === item.localId
+                                              ? {...m, unidade: e.target.value}
+                                              : m,
+                                          ),
+                                        )
+                                      }
+                                      className="w-full min-h-[48px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm text-[#111827] dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600"
+                                    />
+                                  </div>
+                                  <div className="col-span-5 sm:col-span-4">
+                                    <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                                      Valor unitário
+                                    </label>
+                                    <CurrencyInput
+                                      value={item.preco_unitario}
+                                      onChange={(val) =>
+                                        setMaoDeObra((prev) =>
+                                          prev.map((m) =>
+                                            m.localId === item.localId
+                                              ? {...m, preco_unitario: val ?? 0}
+                                              : m,
+                                          ),
+                                        )
+                                      }
+                                    />
+                                  </div>
+                                  <div className="col-span-12 sm:col-span-3 text-right sm:pb-3">
+                                    <span className="text-xs text-slate-500 dark:text-slate-400 sm:hidden mr-2">
+                                      Subtotal:
+                                    </span>
+                                    <span className="text-sm font-bold text-[#111827] dark:text-slate-100 tabular-nums">
+                                      {formatCurrency(sub)}
+                                    </span>
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                  </section>
+                );
+              })}
+            </div>
+          )}
+
+          {/* PASSO 3: MATERIAIS AGRUPADOS POR CATEGORIA */}
+          {etapa === 3 && (
+            <div className="space-y-5">
+              {/* Toggle global: Mostrar preços dos materiais */}
+              <div className="bg-white dark:bg-[#131924] border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 sm:p-5 flex items-center justify-between gap-4 shadow-[0_1px_3px_rgba(17,24,39,0.04)]">
+                <div className="flex items-center gap-3 min-w-0">
                   {mostrarPrecosMateriais ? (
-                    <Eye className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+                    <Eye className="w-5 h-5 text-teal-700 dark:text-teal-400 shrink-0" />
                   ) : (
-                    <EyeOff className="w-4 h-4 text-slate-500 shrink-0" />
+                    <EyeOff className="w-5 h-5 text-slate-500 shrink-0" />
                   )}
                   <div className="min-w-0">
                     <div className="text-sm font-semibold text-[#111827] dark:text-slate-100">
@@ -1020,7 +1237,9 @@ export function OrcamentoFormView({
                   aria-checked={mostrarPrecosMateriais}
                   onClick={() => setMostrarPrecosMateriais((prev) => !prev)}
                   className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
-                    mostrarPrecosMateriais ? 'bg-teal-700 dark:bg-teal-500' : 'bg-slate-300 dark:bg-slate-700'
+                    mostrarPrecosMateriais
+                      ? 'bg-teal-700 dark:bg-teal-500'
+                      : 'bg-slate-300 dark:bg-slate-700'
                   }`}
                 >
                   <span
@@ -1031,150 +1250,202 @@ export function OrcamentoFormView({
                 </button>
               </div>
 
-              <div className="space-y-3">
-                {materiais.map((item, idx) => {
-                  const temPreco =
-                    item.preco_unitario !== null && item.preco_unitario !== undefined;
-                  const sub = temPreco
-                    ? (Number(item.quantidade) || 0) * Number(item.preco_unitario)
-                    : null;
-                  return (
-                    <div
-                      key={item.localId}
-                      className="border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 space-y-3 bg-slate-50/70 dark:bg-slate-900/50"
-                    >
-                      <div className="flex items-center gap-2">
-                        <input
-                          type="text"
-                          aria-label={`Descrição do material ${idx + 1}`}
-                          value={item.descricao}
-                          onChange={(e) =>
-                            setMateriais((prev) =>
-                              prev.map((m) =>
-                                m.localId === item.localId
-                                  ? {...m, descricao: e.target.value}
-                                  : m,
-                              ),
-                            )
-                          }
-                          placeholder="Ex: Tinta acrílica, cabo 2,5mm, cimento... (opcional)"
-                          className="flex-1 min-h-[48px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm text-[#111827] dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600"
-                        />
-                        {materiais.length > 1 && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setMateriais((prev) =>
-                                prev.filter((m) => m.localId !== item.localId),
-                              )
-                            }
-                            aria-label="Remover material"
-                            className="min-h-[48px] min-w-[48px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-rose-50 dark:hover:bg-rose-950/50 text-slate-500 hover:text-rose-600 flex items-center justify-center cursor-pointer transition-colors"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        )}
+              {resumosPorCategoria.map((grupo) => {
+                const cat = grupo.categoria;
+                const matsCat = grupo.materiais;
+
+                return (
+                  <section
+                    key={cat.id}
+                    className="bg-white dark:bg-[#131924] border border-slate-200/80 dark:border-slate-800 rounded-2xl overflow-hidden shadow-[0_1px_3px_rgba(17,24,39,0.04)]"
+                  >
+                    <div className="px-5 py-4 bg-slate-50/80 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-9 h-9 rounded-xl bg-teal-700 dark:bg-teal-600 text-white flex items-center justify-center shrink-0">
+                          <DynamicCategoryIcon icone={cat.icone} className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <h2 className="text-base font-bold text-[#111827] dark:text-slate-100 truncate">
+                            Materiais — {cat.nome}
+                          </h2>
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
+                            Preço unitário opcional (vazio = &quot;preço a consultar&quot;)
+                          </p>
+                        </div>
                       </div>
 
-                      <div className="grid grid-cols-12 gap-2.5 items-end">
-                        <div className="col-span-4 sm:col-span-3">
-                          <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                            Qtd.
-                          </label>
-                          <input
-                            type="number"
-                            step="0.01"
-                            min="0"
-                            inputMode="decimal"
-                            value={item.quantidade}
-                            onChange={(e) =>
-                              setMateriais((prev) =>
-                                prev.map((m) =>
-                                  m.localId === item.localId
-                                    ? {
-                                        ...m,
-                                        quantidade: Math.max(0, parseFloat(e.target.value) || 0),
-                                      }
-                                    : m,
-                                ),
-                              )
-                            }
-                            className="w-full min-h-[48px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm text-[#111827] dark:text-slate-100 tabular-nums focus:outline-none focus:ring-2 focus:ring-teal-600"
-                          />
-                        </div>
-                        <div className="col-span-3 sm:col-span-2">
-                          <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                            Un.
-                          </label>
-                          <input
-                            type="text"
-                            value={item.unidade}
-                            onChange={(e) =>
-                              setMateriais((prev) =>
-                                prev.map((m) =>
-                                  m.localId === item.localId ? {...m, unidade: e.target.value} : m,
-                                ),
-                              )
-                            }
-                            className="w-full min-h-[48px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm text-[#111827] dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600"
-                          />
-                        </div>
-                        <div className="col-span-5 sm:col-span-4">
-                          <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                            Preço unit. <span className="font-normal opacity-75">opcional</span>
-                          </label>
-                          <CurrencyInput
-                            optional
-                            value={item.preco_unitario}
-                            placeholder="A consultar"
-                            onChange={(val) =>
-                              setMateriais((prev) =>
-                                prev.map((m) =>
-                                  m.localId === item.localId ? {...m, preco_unitario: val} : m,
-                                ),
-                              )
-                            }
-                          />
-                        </div>
-                        <div className="col-span-12 sm:col-span-3 text-right sm:pb-3">
-                          <span className="text-xs text-slate-500 dark:text-slate-400 sm:hidden mr-2">
-                            Subtotal:
-                          </span>
-                          <span
-                            className={`text-sm font-bold tabular-nums ${
-                              sub === null
-                                ? 'text-amber-600 dark:text-amber-400 text-xs'
-                                : 'text-[#111827] dark:text-slate-100'
-                            }`}
-                          >
-                            {sub === null ? 'Preço a consultar' : formatCurrency(sub)}
-                          </span>
-                        </div>
+                      <div className="flex items-center gap-3">
+                        <span className="text-sm font-bold text-teal-700 dark:text-teal-400 tabular-nums">
+                          {formatCurrency(grupo.subtotalMateriais)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setMateriais((prev) => [...prev, criarMaterialVazio(cat.id)])
+                          }
+                          className="min-h-[44px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-[#111827] dark:text-slate-100 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
+                        >
+                          <Plus className="w-4 h-4" />
+                          <span>Adicionar</span>
+                        </button>
                       </div>
                     </div>
-                  );
-                })}
-              </div>
-            </section>
+
+                    <div className="p-5 sm:p-6 space-y-3">
+                      {matsCat.map((item, idx) => {
+                        const temPreco =
+                          item.preco_unitario !== null && item.preco_unitario !== undefined;
+                        const sub = temPreco
+                          ? (Number(item.quantidade) || 0) * Number(item.preco_unitario)
+                          : null;
+                        return (
+                          <div
+                            key={item.localId}
+                            className="border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 space-y-3 bg-slate-50/70 dark:bg-slate-900/50"
+                          >
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="text"
+                                aria-label={`Descrição do material ${idx + 1} de ${cat.nome}`}
+                                value={item.descricao}
+                                onChange={(e) =>
+                                  setMateriais((prev) =>
+                                    prev.map((m) =>
+                                      m.localId === item.localId
+                                        ? {...m, descricao: e.target.value}
+                                        : m,
+                                    ),
+                                  )
+                                }
+                                placeholder="Descrição do material (opcional)"
+                                className="flex-1 min-h-[48px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm text-[#111827] dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600"
+                              />
+                              {matsCat.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setMateriais((prev) =>
+                                      prev.filter((m) => m.localId !== item.localId),
+                                    )
+                                  }
+                                  aria-label="Remover material"
+                                  className="min-h-[48px] min-w-[48px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-rose-50 dark:hover:bg-rose-950/50 text-slate-500 hover:text-rose-600 flex items-center justify-center cursor-pointer transition-colors"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              )}
+                            </div>
+
+                            <div className="grid grid-cols-12 gap-2.5 items-end">
+                              <div className="col-span-4 sm:col-span-3">
+                                <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                                  Qtd.
+                                </label>
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  min="0"
+                                  inputMode="decimal"
+                                  value={item.quantidade}
+                                  onChange={(e) =>
+                                    setMateriais((prev) =>
+                                      prev.map((m) =>
+                                        m.localId === item.localId
+                                          ? {
+                                              ...m,
+                                              quantidade: Math.max(
+                                                0,
+                                                parseFloat(e.target.value) || 0,
+                                              ),
+                                            }
+                                          : m,
+                                      ),
+                                    )
+                                  }
+                                  className="w-full min-h-[48px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm text-[#111827] dark:text-slate-100 tabular-nums focus:outline-none focus:ring-2 focus:ring-teal-600"
+                                />
+                              </div>
+                              <div className="col-span-3 sm:col-span-2">
+                                <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                                  Un.
+                                </label>
+                                <input
+                                  type="text"
+                                  value={item.unidade}
+                                  onChange={(e) =>
+                                    setMateriais((prev) =>
+                                      prev.map((m) =>
+                                        m.localId === item.localId
+                                          ? {...m, unidade: e.target.value}
+                                          : m,
+                                      ),
+                                    )
+                                  }
+                                  className="w-full min-h-[48px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm text-[#111827] dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600"
+                                />
+                              </div>
+                              <div className="col-span-5 sm:col-span-4">
+                                <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                                  Preço unit.{' '}
+                                  <span className="font-normal opacity-75">opcional</span>
+                                </label>
+                                <CurrencyInput
+                                  optional
+                                  value={item.preco_unitario}
+                                  placeholder="A consultar"
+                                  onChange={(val) =>
+                                    setMateriais((prev) =>
+                                      prev.map((m) =>
+                                        m.localId === item.localId
+                                          ? {...m, preco_unitario: val}
+                                          : m,
+                                      ),
+                                    )
+                                  }
+                                />
+                              </div>
+                              <div className="col-span-12 sm:col-span-3 text-right sm:pb-3">
+                                <span className="text-xs text-slate-500 dark:text-slate-400 sm:hidden mr-2">
+                                  Subtotal:
+                                </span>
+                                <span
+                                  className={`text-sm font-bold tabular-nums ${
+                                    sub === null
+                                      ? 'text-amber-600 dark:text-amber-400 text-xs'
+                                      : 'text-[#111827] dark:text-slate-100'
+                                  }`}
+                                >
+                                  {sub === null ? 'Preço a consultar' : formatCurrency(sub)}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                );
+              })}
+            </div>
           )}
 
-          {/* PASSO 4: REVISÃO E ENVIO */}
+          {/* PASSO 4: REVISÃO AGRUPADA POR CATEGORIA */}
           {etapa === 4 && (
             <div className="space-y-5">
-              <section className="bg-white dark:bg-[#131924] border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 sm:p-6 space-y-4 shadow-[0_1px_3px_rgba(17,24,39,0.04)]">
+              <section className="bg-white dark:bg-[#131924] border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 sm:p-6 space-y-5 shadow-[0_1px_3px_rgba(17,24,39,0.04)]">
                 <div className="flex items-start justify-between gap-4 pb-4 border-b border-slate-100 dark:border-slate-800">
-                  <div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400">
-                      {categoriaSelecionada?.nome}
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-teal-700 dark:text-teal-400">
+                      {categoriasSelecionadas.map((c) => c.nome).join(' + ')}
                     </div>
-                    <h2 className="text-lg font-bold text-[#111827] dark:text-slate-100 mt-0.5">
+                    <h2 className="text-lg font-bold text-[#111827] dark:text-slate-100 mt-0.5 truncate">
                       {clienteNome}
                     </h2>
                     <div className="text-sm text-slate-600 dark:text-slate-400 tabular-nums">
                       {clienteTelefone}
                     </div>
                   </div>
-                  <div className="text-right">
+                  <div className="text-right shrink-0">
                     <div className="text-xs text-slate-500 dark:text-slate-400">Total Geral</div>
                     <div className="text-2xl font-bold text-teal-700 dark:text-teal-400 tabular-nums">
                       {formatCurrency(valorTotal)}
@@ -1182,59 +1453,83 @@ export function OrcamentoFormView({
                   </div>
                 </div>
 
-                {camposResumo.length > 0 && (
-                  <div className="space-y-2 text-sm">
-                    <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                      Detalhes do serviço
-                    </div>
-                    {camposResumo.map((c, idx) => (
-                      <div key={idx} className="space-y-1">
-                        <div className="flex items-center justify-between gap-3">
-                          <span className="text-slate-600 dark:text-slate-400">{c.label}</span>
-                          <span className="font-semibold text-[#111827] dark:text-slate-100 tabular-nums">
-                            {c.valorFormatado}
+                <div className="space-y-4">
+                  {resumosPorCategoria.map((grupo) => (
+                    <div
+                      key={grupo.categoria.id}
+                      className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 p-4 space-y-3"
+                    >
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="w-8 h-8 rounded-lg bg-teal-700 dark:bg-teal-600 text-white flex items-center justify-center shrink-0">
+                            <DynamicCategoryIcon
+                              icone={grupo.categoria.icone}
+                              className="w-4 h-4"
+                            />
+                          </span>
+                          <span className="text-sm font-bold text-[#111827] dark:text-slate-100 truncate">
+                            {grupo.categoria.nome}
                           </span>
                         </div>
-                        {c.linhasGrupo && (
-                          <div className="pl-3 border-l border-slate-200 dark:border-slate-700 space-y-1 text-xs text-slate-500 dark:text-slate-400">
-                            {c.linhasGrupo.map((l, lIdx) => (
-                              <div key={lIdx}>{l}</div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-3 border-t border-slate-100 dark:border-slate-800 text-sm">
-                  <div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400 mb-1">
-                      Mão de obra ({maoDeObraPreenchida.length}{' '}
-                      {maoDeObraPreenchida.length === 1 ? 'item' : 'itens'})
-                    </div>
-                    <div className="font-bold text-[#111827] dark:text-slate-100 tabular-nums">
-                      {formatCurrency(totalMaoObra)}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400 mb-1">
-                      Materiais ({materiaisPreenchidos.length}{' '}
-                      {materiaisPreenchidos.length === 1 ? 'item' : 'itens'})
-                    </div>
-                    <div className="font-bold text-[#111827] dark:text-slate-100 tabular-nums">
-                      {formatCurrency(totalMateriais)}
-                      {itensMateriaisSemPreco > 0 && (
-                        <span className="text-xs font-normal text-amber-600 dark:text-amber-400 ml-1.5">
-                          (+{itensMateriaisSemPreco} a consultar)
+                        <span className="text-sm font-bold text-teal-700 dark:text-teal-400 tabular-nums shrink-0">
+                          {formatCurrency(grupo.subtotalTotal)}
                         </span>
+                      </div>
+
+                      {grupo.camposResumo.length > 0 && (
+                        <div className="space-y-1.5 text-xs pt-2 border-t border-slate-200/70 dark:border-slate-800">
+                          {grupo.camposResumo.map((c, idx) => (
+                            <div key={idx} className="space-y-0.5">
+                              <div className="flex items-center justify-between gap-3">
+                                <span className="text-slate-600 dark:text-slate-400">{c.label}</span>
+                                <span className="font-semibold text-[#111827] dark:text-slate-100 tabular-nums">
+                                  {c.valorFormatado}
+                                </span>
+                              </div>
+                              {c.linhasGrupo && (
+                                <div className="pl-2.5 border-l border-slate-300 dark:border-slate-700 space-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                                  {c.linhasGrupo.map((l, lIdx) => (
+                                    <div key={lIdx}>{l}</div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
                       )}
+
+                      <div className="grid grid-cols-2 gap-3 pt-2 border-t border-slate-200/70 dark:border-slate-800 text-xs">
+                        <div>
+                          <div className="text-slate-500 dark:text-slate-400">
+                            Mão de obra ({grupo.maoDeObraPreenchida.length})
+                          </div>
+                          <div className="font-bold text-[#111827] dark:text-slate-100 tabular-nums">
+                            {formatCurrency(grupo.subtotalMaoObra)}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-slate-500 dark:text-slate-400">
+                            Materiais ({grupo.materiaisPreenchidos.length})
+                          </div>
+                          <div className="font-bold text-[#111827] dark:text-slate-100 tabular-nums">
+                            {formatCurrency(grupo.subtotalMateriais)}
+                            {grupo.materiaisSemPreco > 0 && (
+                              <span className="font-normal text-amber-600 dark:text-amber-400 ml-1">
+                                (+{grupo.materiaisSemPreco} a consultar)
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
                     </div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                      Preços ao cliente:{' '}
-                      {mostrarPrecosMateriais ? 'Visíveis' : 'Ocultos'}
-                    </div>
-                  </div>
+                  ))}
+                </div>
+
+                <div className="text-xs text-slate-500 dark:text-slate-400 pt-1">
+                  Preços de materiais ao cliente:{' '}
+                  <strong className="text-[#111827] dark:text-slate-200">
+                    {mostrarPrecosMateriais ? 'Visíveis' : 'Ocultos'}
+                  </strong>
                 </div>
               </section>
 
@@ -1293,6 +1588,9 @@ export function OrcamentoFormView({
           <div className="min-w-0">
             <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
               Total estimado
+              {categoriasSelecionadas.length > 1
+                ? ` (${categoriasSelecionadas.length} categorias)`
+                : ''}
             </div>
             <div className="text-lg sm:text-xl font-bold text-[#111827] dark:text-slate-100 tabular-nums truncate">
               {formatCurrency(valorTotal)}
