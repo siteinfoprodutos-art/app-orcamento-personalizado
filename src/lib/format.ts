@@ -288,12 +288,31 @@ export function generatePublicToken(): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+export function getAppBaseUrl(): string {
+  const envUrl = typeof import.meta !== 'undefined' && import.meta.env?.VITE_APP_URL
+    ? String(import.meta.env.VITE_APP_URL).trim().replace(/\/$/, '')
+    : '';
+  const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
+  const isRestricted =
+    currentHost.includes('aistudio.google.com') ||
+    currentHost.includes('googleusercontent.com');
+
+  if (!envUrl || isRestricted) {
+    return '';
+  }
+  return envUrl;
+}
+
 export function buildPublicQuoteUrl(token: string, baseOverride?: string): string {
-  const origin =
+  const base =
     baseOverride && baseOverride.startsWith('http')
       ? baseOverride.replace(/\/$/, '')
-      : window.location.origin;
-  return `${origin}/orcamento/${encodeURIComponent(token)}`;
+      : getAppBaseUrl();
+
+  if (!base) {
+    return '';
+  }
+  return `${base}/orcamento/${encodeURIComponent(token)}`;
 }
 
 export function buildWhatsAppUrl(
