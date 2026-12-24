@@ -4,10 +4,19 @@ import {criarLinhaGrupoInicial} from '../lib/dynamicFields';
 import {formatNumber} from '../lib/format';
 import type {CampoDefinicao} from '../types/orcamento';
 
+export interface CampoErroHighlight {
+  chaveCampo: string;
+  linhaIndex?: number;
+  subchave?: string;
+  mensagem: string;
+}
+
 interface DynamicFieldsRendererProps {
   campos: CampoDefinicao[];
   dados: Record<string, unknown>;
   onChange: (novosDados: Record<string, unknown>) => void;
+  idPrefix?: string;
+  campoErro?: CampoErroHighlight | null;
 }
 
 function renderCampoSimples(
@@ -15,8 +24,12 @@ function renderCampoSimples(
   valor: unknown,
   onAlterar: (val: unknown) => void,
   inputId: string,
+  hasError = false,
 ) {
   const valorTexto = valor === null || valor === undefined ? '' : String(valor);
+  const borderClass = hasError
+    ? 'border-rose-500 ring-2 ring-rose-500/30 bg-rose-50/40 dark:bg-rose-950/20 focus:ring-rose-500'
+    : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 focus:ring-teal-600';
 
   if (campo.tipo === 'selecao') {
     return (
@@ -25,7 +38,8 @@ function renderCampoSimples(
         value={valorTexto}
         onChange={(e) => onAlterar(e.target.value)}
         required={campo.obrigatorio}
-        className="w-full min-h-[48px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-base text-[#111827] dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:border-transparent"
+        aria-invalid={hasError}
+        className={`w-full min-h-[48px] px-3.5 rounded-xl border ${borderClass} text-base text-[#111827] dark:text-slate-100 focus:outline-none focus:ring-2 focus:border-transparent`}
       >
         {!campo.obrigatorio && <option value="">Selecione (opcional)...</option>}
         {campo.obrigatorio && !valorTexto && <option value="">Selecione...</option>}
@@ -49,6 +63,7 @@ function renderCampoSimples(
         value={numVal}
         optional={!campo.obrigatorio}
         required={campo.obrigatorio}
+        hasError={hasError}
         placeholder={campo.placeholder || (campo.obrigatorio ? '0,00' : 'Opcional')}
         onChange={(v) => onAlterar(v === null ? '' : v)}
       />
@@ -68,6 +83,7 @@ function renderCampoSimples(
           value={valorTexto}
           placeholder={campo.placeholder || (campo.obrigatorio ? '0' : 'Opcional')}
           required={campo.obrigatorio}
+          aria-invalid={hasError}
           onChange={(e) => {
             const raw = e.target.value;
             if (raw === '') {
@@ -79,7 +95,7 @@ function renderCampoSimples(
           }}
           className={`w-full min-h-[48px] pl-3.5 ${
             campo.unidade ? 'pr-12' : 'pr-3.5'
-          } rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-base text-[#111827] dark:text-slate-100 tabular-nums placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:border-transparent`}
+          } rounded-xl border ${borderClass} text-base text-[#111827] dark:text-slate-100 tabular-nums placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:border-transparent`}
         />
         {campo.unidade && (
           <span className="absolute right-3.5 top-1/2 -translate-y-1/2 text-xs font-medium text-slate-500 dark:text-slate-400 pointer-events-none">
@@ -97,8 +113,9 @@ function renderCampoSimples(
       value={valorTexto}
       placeholder={campo.placeholder || (campo.obrigatorio ? '' : 'Opcional')}
       required={campo.obrigatorio}
+      aria-invalid={hasError}
       onChange={(e) => onAlterar(e.target.value)}
-      className="w-full min-h-[48px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-base text-[#111827] dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:border-transparent"
+      className={`w-full min-h-[48px] px-3.5 rounded-xl border ${borderClass} text-base text-[#111827] dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:border-transparent`}
     />
   );
 }
@@ -123,6 +140,8 @@ export function DynamicFieldsRenderer({
   campos,
   dados,
   onChange,
+  idPrefix = '',
+  campoErro = null,
 }: DynamicFieldsRendererProps) {
   if (campos.length === 0) {
     return (
@@ -144,12 +163,20 @@ export function DynamicFieldsRenderer({
       {camposSimples.length > 0 && (
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           {camposSimples.map((campo) => {
-            const inputId = `campo-${campo.chave}`;
+            const inputId = `${idPrefix}campo-${campo.chave}`;
+            const temErro =
+              campoErro !== null &&
+              campoErro.chaveCampo === campo.chave &&
+              campoErro.linhaIndex === undefined;
             return (
               <div key={campo.chave}>
                 <label
                   htmlFor={inputId}
-                  className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5"
+                  className={`block text-sm font-medium mb-1.5 ${
+                    temErro
+                      ? 'text-rose-700 dark:text-rose-400'
+                      : 'text-slate-700 dark:text-slate-300'
+                  }`}
                 >
                   <span>{campo.label}</span>
                   {!campo.obrigatorio && (
@@ -163,8 +190,14 @@ export function DynamicFieldsRenderer({
                   dados[campo.chave],
                   (v) => atualizarCampo(campo.chave, v),
                   inputId,
+                  temErro,
                 )}
-                {campo.dica && (
+                {temErro && (
+                  <p className="text-xs font-medium text-rose-600 dark:text-rose-400 mt-1">
+                    {campoErro.mensagem}
+                  </p>
+                )}
+                {!temErro && campo.dica && (
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">{campo.dica}</p>
                 )}
               </div>
@@ -197,14 +230,30 @@ export function DynamicFieldsRenderer({
           );
         };
 
+        const grupoErroSemLinhas =
+          campoErro !== null &&
+          campoErro.chaveCampo === grupo.chave &&
+          campoErro.linhaIndex === undefined;
+
         return (
           <div
             key={grupo.chave}
-            className="border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3 bg-slate-50/70 dark:bg-slate-900/50"
+            id={`${idPrefix}grupo-${grupo.chave}`}
+            className={`border rounded-2xl p-4 space-y-3 ${
+              grupoErroSemLinhas
+                ? 'border-rose-500 ring-2 ring-rose-500/20 bg-rose-50/40 dark:bg-rose-950/20'
+                : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50'
+            }`}
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h3 className="text-sm font-bold text-[#111827] dark:text-slate-100">
+                <h3
+                  className={`text-sm font-bold ${
+                    grupoErroSemLinhas
+                      ? 'text-rose-700 dark:text-rose-400'
+                      : 'text-[#111827] dark:text-slate-100'
+                  }`}
+                >
                   {grupo.label}
                   {!grupo.obrigatorio && (
                     <span className="text-xs font-normal text-slate-400 dark:text-slate-500 ml-1.5">
@@ -214,6 +263,11 @@ export function DynamicFieldsRenderer({
                 </h3>
                 {grupo.dica && (
                   <p className="text-xs text-slate-500 dark:text-slate-400">{grupo.dica}</p>
+                )}
+                {grupoErroSemLinhas && (
+                  <p className="text-xs font-medium text-rose-600 dark:text-rose-400 mt-1">
+                    {campoErro.mensagem}
+                  </p>
                 )}
               </div>
 
@@ -259,12 +313,21 @@ export function DynamicFieldsRenderer({
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                         {subcampos.map((sub) => {
-                          const subId = `campo-${grupo.chave}-${idx}-${sub.chave}`;
+                          const subId = `${idPrefix}campo-${grupo.chave}-${idx}-${sub.chave}`;
+                          const temErroSub =
+                            campoErro !== null &&
+                            campoErro.chaveCampo === grupo.chave &&
+                            campoErro.linhaIndex === idx &&
+                            campoErro.subchave === sub.chave;
                           return (
                             <div key={sub.chave}>
                               <label
                                 htmlFor={subId}
-                                className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1"
+                                className={`block text-xs font-medium mb-1 ${
+                                  temErroSub
+                                    ? 'text-rose-700 dark:text-rose-400'
+                                    : 'text-slate-600 dark:text-slate-300'
+                                }`}
                               >
                                 <span>{sub.label}</span>
                                 {!sub.obrigatorio && (
@@ -278,6 +341,12 @@ export function DynamicFieldsRenderer({
                                 linha[sub.chave],
                                 (v) => atualizarLinha(idx, sub.chave, v),
                                 subId,
+                                temErroSub,
+                              )}
+                              {temErroSub && (
+                                <p className="text-[11px] font-medium text-rose-600 dark:text-rose-400 mt-1">
+                                  Preencha este campo obrigatório.
+                                </p>
                               )}
                             </div>
                           );

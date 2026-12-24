@@ -9,6 +9,7 @@ interface CurrencyInputProps {
   required?: boolean;
   placeholder?: string;
   ariaLabel?: string;
+  hasError?: boolean;
   className?: string;
 }
 
@@ -20,6 +21,7 @@ export function CurrencyInput({
   required = false,
   placeholder,
   ariaLabel,
+  hasError = false,
   className = '',
 }: CurrencyInputProps) {
   const formatted =
@@ -48,7 +50,13 @@ export function CurrencyInput({
         }}
         className={`w-full min-h-[48px] pl-10 ${
           optional && value !== null && value !== undefined ? 'pr-9' : 'pr-3.5'
-        } rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-base text-[#111827] dark:text-slate-100 tabular-nums placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:border-transparent transition-shadow`}
+        } rounded-xl border ${
+          hasError
+            ? 'border-rose-500 ring-2 ring-rose-500/30 bg-rose-50/40 dark:bg-rose-950/20'
+            : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900'
+        } text-base text-[#111827] dark:text-slate-100 tabular-nums placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 ${
+          hasError ? 'focus:ring-rose-500' : 'focus:ring-teal-600'
+        } focus:border-transparent transition-shadow`}
       />
       {optional && value !== null && value !== undefined && (
         <button

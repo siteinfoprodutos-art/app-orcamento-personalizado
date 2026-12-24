@@ -12,28 +12,87 @@ import {
   XCircle,
 } from 'lucide-react';
 import {AnimatePresence, motion} from 'motion/react';
-import {useCallback, useEffect, useMemo, useState} from 'react';
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {AuthScreen} from './components/AuthScreen';
 import {ConfigMissingView} from './components/ConfigMissingView';
 import {DashboardView} from './components/DashboardView';
 import {OrcamentoDetalheModal} from './components/OrcamentoDetalheModal';
-import {OrcamentoFormView} from './components/OrcamentoFormView';
+import {
+  OrcamentoFormView,
+  type OrcamentoFormExitController,
+} from './components/OrcamentoFormView';
 import {OrcamentosListView} from './components/OrcamentosListView';
 import {PerfilView} from './components/PerfilView';
 import {PublicOrcamentoPage} from './components/PublicOrcamentoPage';
 import {AppBootstrapSkeleton} from './components/Skeletons';
-import {formatDateTimeBR} from './lib/format';
+import {round2} from './lib/dynamicFields';
+import {formatCurrency, formatDateTimeBR} from './lib/format';
+import {
+  limparRascunhoLocal,
+  limparTodosRascunhosLocais,
+  selecionarRascunhoMaisRecente,
+  type RascunhoRecuperavel,
+} from './lib/localDraft';
 import {getSupabase, loadSupabaseRuntimeConfig} from './lib/supabase';
 import type {
   Categoria,
+  FormaPagamento,
   ItemOrcamento,
   Notificacao,
   Orcamento,
+  PagamentoStatus,
   Perfil,
   ResponsavelMateriais,
+  StatusOrcamento,
 } from './types/orcamento';
 
 type AbaApp = 'inicio' | 'orcamentos' | 'novo' | 'perfil';
+
+function normalizarTotaisOrcamento(raw: Orcamento): Orcamento {
+  const itens = Array.isArray(raw.itens_orcamento) ? raw.itens_orcamento : [];
+  let sumMat = 0;
+  let sumMO = 0;
+  for (const item of itens) {
+    const qty = Number(item.quantidade || 0);
+    const hasPrice =
+      item.preco_unitario !== null &&
+      item.preco_unitario !== undefined &&
+      Number.isFinite(Number(item.preco_unitario));
+    if (!hasPrice) continue;
+    const sub = qty * Number(item.preco_unitario);
+    if (item.tipo === 'mao_de_obra') sumMO += sub;
+    else sumMat += sub;
+  }
+  const calcMat = round2(sumMat);
+  const calcMO = round2(sumMO);
+  const calcTotal = round2(calcMat + calcMO);
+
+  const totalMateriais =
+    raw.total_materiais !== null &&
+    raw.total_materiais !== undefined &&
+    Number.isFinite(Number(raw.total_materiais))
+      ? Number(raw.total_materiais)
+      : calcMat;
+  const totalMaoDeObra =
+    raw.total_mao_de_obra !== null &&
+    raw.total_mao_de_obra !== undefined &&
+    Number.isFinite(Number(raw.total_mao_de_obra))
+      ? Number(raw.total_mao_de_obra)
+      : calcMO;
+  const total =
+    raw.total !== null &&
+    raw.total !== undefined &&
+    Number.isFinite(Number(raw.total))
+      ? Number(raw.total)
+      : round2(totalMateriais + totalMaoDeObra || calcTotal);
+
+  return {
+    ...raw,
+    total_materiais: totalMateriais,
+    total_mao_de_obra: totalMaoDeObra,
+    total,
+  };
+}
 
 function extrairTokenPublicoDaUrl(): string | null {
   const match = window.location.pathname.match(/^\/orcamento\/([^/]+)\/?$/);
@@ -52,13 +111,58 @@ export default function App() {
 
   const [perfil, setPerfil] = useState<Perfil | null>(null);
   const [categorias, setCategorias] = useState<Categoria[]>([]);
+  const [formasPagamento, setFormasPagamento] = useState<FormaPagamento[]>([]);
   const [orcamentos, setOrcamentos] = useState<Orcamento[]>([]);
   const [notificacoes, setNotificacoes] = useState<Notificacao[]>([]);
   const [carregandoDados, setCarregandoDados] = useState(false);
   const [orcamentoAberto, setOrcamentoAberto] = useState<Orcamento | null>(null);
   const [orcamentoParaDuplicar, setOrcamentoParaDuplicar] = useState<Orcamento | null>(null);
+  const [rascunhoParaContinuar, setRascunhoParaContinuar] = useState<Orcamento | null>(null);
+  const [rascunhoInicialTemAlteracoesLocais, setRascunhoInicialTemAlteracoesLocais] =
+    useState(false);
+  const [rascunhoRecuperavel, setRascunhoRecuperavel] = useState<RascunhoRecuperavel | null>(null);
+  const [descartandoRascunho, setDescartandoRascunho] = useState(false);
+  const [erroDescartarRascunho, setErroDescartarRascunho] = useState<string | null>(null);
+  const [filtroOrcamentosInicial, setFiltroOrcamentosInicial] = useState<
+    'todos' | StatusOrcamento
+  >('todos');
   const [notificacoesAbertas, setNotificacoesAbertas] = useState(false);
   const [toastNotif, setToastNotif] = useState<Notificacao | null>(null);
+  const [avisoSessao, setAvisoSessao] = useState<string | null>(null);
+
+  const estavaLogadoRef = useRef(false);
+  const logoutManualRef = useRef(false);
+  const promptRascunhoExibidoRef = useRef<string | null>(null);
+  const formExitControllerRef = useRef<OrcamentoFormExitController | null>(null);
+
+  const resetarEstadoLocal = useCallback(() => {
+    setPerfil(null);
+    setFormasPagamento([]);
+    setOrcamentos([]);
+    setNotificacoes([]);
+    setOrcamentoAberto(null);
+    setOrcamentoParaDuplicar(null);
+    setRascunhoParaContinuar(null);
+    setRascunhoInicialTemAlteracoesLocais(false);
+    setRascunhoRecuperavel(null);
+    setErroDescartarRascunho(null);
+    promptRascunhoExibidoRef.current = null;
+    setFiltroOrcamentosInicial('todos');
+    setNotificacoesAbertas(false);
+    setToastNotif(null);
+    setAba('inicio');
+  }, []);
+
+  const navegarComGuarda = useCallback(
+    (acao: () => void) => {
+      if (aba === 'novo' && formExitControllerRef.current) {
+        formExitControllerRef.current.requestExit(acao);
+        return;
+      }
+      acao();
+    },
+    [aba],
+  );
 
   useEffect(() => {
     let ativo = true;
@@ -83,10 +187,26 @@ export default function App() {
         const supabase = getSupabase();
         const {data} = await supabase.auth.getSession();
         if (!ativo) return;
+        if (data.session) {
+          estavaLogadoRef.current = true;
+        }
         setSession(data.session);
 
         const {data: listener} = supabase.auth.onAuthStateChange((_event, nextSession) => {
-          setSession(nextSession);
+          if (nextSession) {
+            estavaLogadoRef.current = true;
+            logoutManualRef.current = false;
+            setAvisoSessao(null);
+            setSession(nextSession);
+            return;
+          }
+
+          if (estavaLogadoRef.current && !logoutManualRef.current) {
+            resetarEstadoLocal();
+            setAvisoSessao('Sua sessão expirou. Entre novamente para continuar.');
+          }
+          estavaLogadoRef.current = false;
+          setSession(null);
         });
         unsubscribe = () => listener.subscription.unsubscribe();
       } finally {
@@ -98,7 +218,7 @@ export default function App() {
       ativo = false;
       if (unsubscribe) unsubscribe();
     };
-  }, [tokenPublico]);
+  }, [tokenPublico, resetarEstadoLocal]);
 
   const carregarDadosProfissional = useCallback(
     async (userId: string, userMeta?: Record<string, unknown>) => {
@@ -106,7 +226,7 @@ export default function App() {
       try {
         const supabase = getSupabase();
 
-        const [categoriasRes, perfilRes, orcamentosRes, notifRes] = await Promise.all([
+        const [categoriasRes, perfilRes, orcamentosRes, notifRes, formasRes] = await Promise.all([
           supabase.from('categorias').select('id, nome, icone, campos').order('nome'),
           supabase.from('perfis').select('*').eq('id', userId).maybeSingle(),
           supabase
@@ -120,6 +240,7 @@ export default function App() {
             .eq('profissional_id', userId)
             .order('criado_em', {ascending: false})
             .limit(30),
+          supabase.from('formas_pagamento').select('*').eq('profissional_id', userId),
         ]);
 
         if (categoriasRes.data) {
@@ -151,11 +272,24 @@ export default function App() {
           setPerfil(null);
         }
 
+        const normalizados = orcamentosRes.data
+          ? (orcamentosRes.data as Orcamento[]).map((o) => normalizarTotaisOrcamento(o))
+          : [];
         if (orcamentosRes.data) {
-          setOrcamentos(orcamentosRes.data as Orcamento[]);
+          setOrcamentos(normalizados);
+        }
+        if (promptRascunhoExibidoRef.current !== userId) {
+          promptRascunhoExibidoRef.current = userId;
+          const candidato = selecionarRascunhoMaisRecente(userId, normalizados);
+          if (candidato) {
+            setRascunhoRecuperavel(candidato);
+          }
         }
         if (notifRes.data) {
           setNotificacoes(notifRes.data as Notificacao[]);
+        }
+        if (formasRes.data) {
+          setFormasPagamento(formasRes.data as FormaPagamento[]);
         }
       } finally {
         setCarregandoDados(false);
@@ -229,17 +363,75 @@ export default function App() {
     [notificacoes],
   );
 
+  const handleRascunhoAtualizado = useCallback((rascunho: Orcamento) => {
+    setOrcamentos((prev) => {
+      const existe = prev.some((o) => o.id === rascunho.id);
+      if (existe) {
+        return prev.map((o) => (o.id === rascunho.id ? rascunho : o));
+      }
+      return [rascunho, ...prev];
+    });
+  }, []);
+
   const handleOrcamentoSalvo = (novoOrcamento: Orcamento, itens: ItemOrcamento[]) => {
+    if (session?.user?.id) {
+      limparRascunhoLocal(session.user.id);
+    }
     const completo: Orcamento = {...novoOrcamento, itens_orcamento: itens};
-    setOrcamentos((prev) => [completo, ...prev]);
+    setOrcamentos((prev) => {
+      const semAntigo = prev.filter((o) => o.id !== completo.id);
+      return [completo, ...semAntigo];
+    });
     setOrcamentoParaDuplicar(null);
+    setRascunhoParaContinuar(null);
+    setRascunhoInicialTemAlteracoesLocais(false);
+    setFiltroOrcamentosInicial('todos');
     setAba('orcamentos');
     setOrcamentoAberto(completo);
   };
 
   const handleDuplicarOrcamento = (orcamento: Orcamento) => {
+    setRascunhoParaContinuar(null);
+    setRascunhoInicialTemAlteracoesLocais(false);
     setOrcamentoParaDuplicar(orcamento);
     setAba('novo');
+  };
+
+  const handleContinuarRascunho = (orcamento: Orcamento, temAlteracoesLocais = false) => {
+    setOrcamentoParaDuplicar(null);
+    setRascunhoInicialTemAlteracoesLocais(temAlteracoesLocais);
+    setRascunhoParaContinuar(orcamento);
+    setAba('novo');
+  };
+
+  const handleAceitarRecuperarRascunho = () => {
+    if (!rascunhoRecuperavel) return;
+    const {orcamento, hasLocalNewer} = rascunhoRecuperavel;
+    setErroDescartarRascunho(null);
+    setRascunhoRecuperavel(null);
+    handleContinuarRascunho(orcamento, hasLocalNewer);
+  };
+
+  const handleDescartarRascunhoRecuperavel = async () => {
+    if (!rascunhoRecuperavel || !session?.user?.id) return;
+    setDescartandoRascunho(true);
+    setErroDescartarRascunho(null);
+    try {
+      const {dbDraftId} = rascunhoRecuperavel;
+      if (dbDraftId) {
+        const supabase = getSupabase();
+        const {error} = await supabase.from('orcamentos').delete().eq('id', dbDraftId);
+        if (error) {
+          setErroDescartarRascunho(error.message || 'Não foi possível descartar o rascunho no servidor.');
+          return;
+        }
+        setOrcamentos((prev) => prev.filter((o) => o.id !== dbDraftId));
+      }
+      limparRascunhoLocal(session.user.id);
+      setRascunhoRecuperavel(null);
+    } finally {
+      setDescartandoRascunho(false);
+    }
   };
 
   const handleExcluirOrcamento = async (orcamentoId: string) => {
@@ -295,6 +487,28 @@ export default function App() {
     }
   };
 
+  const handleAtualizarPagamentoStatus = async (
+    orcamentoId: string,
+    pagamentoStatus: PagamentoStatus,
+  ) => {
+    const supabase = getSupabase();
+    const {error} = await supabase
+      .from('orcamentos')
+      .update({pagamento_status: pagamentoStatus})
+      .eq('id', orcamentoId);
+
+    if (!error) {
+      setOrcamentos((prev) =>
+        prev.map((o) =>
+          o.id === orcamentoId ? {...o, pagamento_status: pagamentoStatus} : o,
+        ),
+      );
+      setOrcamentoAberto((curr) =>
+        curr?.id === orcamentoId ? {...curr, pagamento_status: pagamentoStatus} : curr,
+      );
+    }
+  };
+
   const handleMarcarNotificacaoLida = async (id: string) => {
     const supabase = getSupabase();
     await supabase.from('notificacoes').update({lida: true}).eq('id', id);
@@ -324,12 +538,17 @@ export default function App() {
   };
 
   const handleLogout = async () => {
-    const supabase = getSupabase();
-    await supabase.auth.signOut();
-    setSession(null);
-    setPerfil(null);
-    setOrcamentos([]);
-    setNotificacoes([]);
+    logoutManualRef.current = true;
+    try {
+      const supabase = getSupabase();
+      await supabase.auth.signOut();
+    } finally {
+      limparTodosRascunhosLocais();
+      estavaLogadoRef.current = false;
+      setSession(null);
+      setAvisoSessao(null);
+      resetarEstadoLocal();
+    }
   };
 
   if (inicializando) {
@@ -347,9 +566,15 @@ export default function App() {
   if (!session?.user) {
     return (
       <AuthScreen
+        avisoSessao={avisoSessao}
         onSuccess={async () => {
           const supabase = getSupabase();
           const {data} = await supabase.auth.getSession();
+          setAvisoSessao(null);
+          logoutManualRef.current = false;
+          if (data.session) {
+            estavaLogadoRef.current = true;
+          }
           setSession(data.session);
         }}
       />
@@ -426,7 +651,7 @@ export default function App() {
           <nav className="space-y-1.5" aria-label="Menu principal">
             <button
               type="button"
-              onClick={() => setAba('inicio')}
+              onClick={() => navegarComGuarda(() => setAba('inicio'))}
               className={`w-full min-h-[48px] px-3.5 rounded-xl text-sm font-semibold flex items-center gap-3 transition-colors cursor-pointer whitespace-nowrap ${
                 aba === 'inicio'
                   ? 'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300'
@@ -439,7 +664,12 @@ export default function App() {
 
             <button
               type="button"
-              onClick={() => setAba('orcamentos')}
+              onClick={() =>
+                navegarComGuarda(() => {
+                  setFiltroOrcamentosInicial('todos');
+                  setAba('orcamentos');
+                })
+              }
               className={`w-full min-h-[48px] px-3.5 rounded-xl text-sm font-semibold flex items-center justify-between gap-3 transition-colors cursor-pointer whitespace-nowrap ${
                 aba === 'orcamentos'
                   ? 'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300'
@@ -450,19 +680,22 @@ export default function App() {
                 <ClipboardList className="w-4 h-4 shrink-0" />
                 <span>Orçamentos</span>
               </span>
-              {orcamentos.length > 0 && (
+              {orcamentos.filter((o) => o.status !== 'rascunho').length > 0 && (
                 <span className="text-xs font-semibold tabular-nums text-slate-400 dark:text-slate-500">
-                  {orcamentos.length}
+                  {orcamentos.filter((o) => o.status !== 'rascunho').length}
                 </span>
               )}
             </button>
 
             <button
               type="button"
-              onClick={() => {
-                setOrcamentoParaDuplicar(null);
-                setAba('novo');
-              }}
+              onClick={() =>
+                navegarComGuarda(() => {
+                  setOrcamentoParaDuplicar(null);
+                  setRascunhoParaContinuar(null);
+                  setAba('novo');
+                })
+              }
               className={`w-full min-h-[48px] px-3.5 rounded-xl text-sm font-semibold flex items-center gap-3 transition-colors cursor-pointer whitespace-nowrap ${
                 aba === 'novo'
                   ? 'bg-teal-700 dark:bg-teal-600 text-white'
@@ -475,7 +708,7 @@ export default function App() {
 
             <button
               type="button"
-              onClick={() => setAba('perfil')}
+              onClick={() => navegarComGuarda(() => setAba('perfil'))}
               className={`w-full min-h-[48px] px-3.5 rounded-xl text-sm font-semibold flex items-center gap-3 transition-colors cursor-pointer whitespace-nowrap ${
                 aba === 'perfil'
                   ? 'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300'
@@ -551,17 +784,28 @@ export default function App() {
               perfil={perfil}
               orcamentos={orcamentos}
               categorias={categorias}
+              formasPagamento={formasPagamento}
               notificacoes={notificacoes}
               carregando={carregandoDados}
               onNovoOrcamento={() => {
                 setOrcamentoParaDuplicar(null);
+                setRascunhoParaContinuar(null);
                 setAba('novo');
               }}
-              onVerTodosOrcamentos={() => setAba('orcamentos')}
+              onVerTodosOrcamentos={() => {
+                setFiltroOrcamentosInicial('todos');
+                setAba('orcamentos');
+              }}
+              onVerRascunhos={() => {
+                setFiltroOrcamentosInicial('rascunho');
+                setAba('orcamentos');
+              }}
               onAbrirOrcamento={(orc) => setOrcamentoAberto(orc)}
               onDuplicarOrcamento={handleDuplicarOrcamento}
+              onContinuarRascunho={handleContinuarRascunho}
               onExcluirOrcamento={handleExcluirOrcamento}
               onAtualizarResponsavelMateriais={handleAtualizarResponsavelMateriais}
+              onAtualizarPagamentoStatus={handleAtualizarPagamentoStatus}
               onMarcarNotificacaoLida={handleMarcarNotificacaoLida}
               onMarcarTodasLidas={handleMarcarTodasLidas}
             />
@@ -572,15 +816,20 @@ export default function App() {
               orcamentos={orcamentos}
               perfil={perfil}
               categorias={categorias}
+              formasPagamento={formasPagamento}
               carregando={carregandoDados}
+              filtroInicial={filtroOrcamentosInicial}
               onNovoOrcamento={() => {
                 setOrcamentoParaDuplicar(null);
+                setRascunhoParaContinuar(null);
                 setAba('novo');
               }}
               onAbrirOrcamento={(orc) => setOrcamentoAberto(orc)}
               onDuplicarOrcamento={handleDuplicarOrcamento}
+              onContinuarRascunho={handleContinuarRascunho}
               onExcluirOrcamento={handleExcluirOrcamento}
               onAtualizarResponsavelMateriais={handleAtualizarResponsavelMateriais}
+              onAtualizarPagamentoStatus={handleAtualizarPagamentoStatus}
             />
           )}
 
@@ -589,14 +838,25 @@ export default function App() {
               userId={session.user.id}
               perfil={perfil}
               categorias={categorias}
+              formasPagamento={formasPagamento}
               orcamentosExistentes={orcamentos}
               orcamentoInicialParaDuplicar={orcamentoParaDuplicar}
+              rascunhoInicial={rascunhoParaContinuar}
+              rascunhoInicialTemAlteracoesLocais={rascunhoInicialTemAlteracoesLocais}
+              exitControllerRef={formExitControllerRef}
               onLimparDuplicacao={() => setOrcamentoParaDuplicar(null)}
+              onLimparRascunhoInicial={() => {
+                setRascunhoParaContinuar(null);
+                setRascunhoInicialTemAlteracoesLocais(false);
+              }}
               onVoltar={() => {
                 setOrcamentoParaDuplicar(null);
+                setRascunhoParaContinuar(null);
+                setRascunhoInicialTemAlteracoesLocais(false);
                 setAba('inicio');
               }}
-              onIrParaPerfil={() => setAba('perfil')}
+              onIrParaPerfil={() => navegarComGuarda(() => setAba('perfil'))}
+              onRascunhoAtualizado={handleRascunhoAtualizado}
               onOrcamentoSalvo={handleOrcamentoSalvo}
             />
           )}
@@ -607,7 +867,9 @@ export default function App() {
               userEmail={session.user.email || ''}
               perfil={perfil}
               categorias={categorias}
+              formasPagamento={formasPagamento}
               onPerfilAtualizado={(novoPerfil) => setPerfil(novoPerfil)}
+              onFormasAtualizadas={setFormasPagamento}
               onLogout={handleLogout}
             />
           )}
@@ -793,11 +1055,98 @@ export default function App() {
             itens={orcamentoAberto.itens_orcamento || []}
             perfil={perfil}
             categorias={categorias}
+            formasPagamento={formasPagamento}
             onClose={() => setOrcamentoAberto(null)}
             onDuplicarOrcamento={handleDuplicarOrcamento}
             onAtualizarResponsavelMateriais={handleAtualizarResponsavelMateriais}
             onAlternarMostrarPrecosMateriais={handleAlternarMostrarPrecosMateriais}
+            onAtualizarPagamentoStatus={handleAtualizarPagamentoStatus}
           />
+        )}
+      </AnimatePresence>
+
+      {/* Prompt de recuperação de rascunho ao abrir o app */}
+      <AnimatePresence>
+        {rascunhoRecuperavel && (
+          <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-[2px] flex items-center justify-center p-4">
+            <motion.div
+              initial={{opacity: 0, scale: 0.96, y: 12}}
+              animate={{opacity: 1, scale: 1, y: 0}}
+              exit={{opacity: 0, scale: 0.96, y: 12}}
+              transition={{duration: 0.18, ease: 'easeOut'}}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="titulo-continuar-rascunho"
+              className="w-full max-w-md bg-white dark:bg-[#131924] border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-2xl space-y-5"
+            >
+              <div className="flex items-start gap-3">
+                <div className="w-11 h-11 rounded-xl bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300 flex items-center justify-center shrink-0">
+                  <FilePlus2 className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <h2
+                    id="titulo-continuar-rascunho"
+                    className="text-lg font-bold text-[#111827] dark:text-slate-100 leading-snug"
+                  >
+                    Continuar orçamento de{' '}
+                    {rascunhoRecuperavel.orcamento.cliente_nome?.trim() || 'cliente sem nome'}?
+                  </h2>
+                  <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
+                    {rascunhoRecuperavel.hasLocalNewer
+                      ? 'Encontramos uma cópia local mais recente com suas últimas alterações.'
+                      : 'Você deixou um rascunho em andamento.'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-800 p-4 space-y-2 text-sm">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-500 dark:text-slate-400">Etapa salva</span>
+                  <span className="font-semibold text-[#111827] dark:text-slate-100">
+                    Etapa {Math.min(4, Math.max(1, rascunhoRecuperavel.orcamento.etapa_atual || 1))}{' '}
+                    de 4
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-500 dark:text-slate-400">Total parcial</span>
+                  <span className="font-bold text-teal-700 dark:text-teal-300 tabular-nums">
+                    {formatCurrency(rascunhoRecuperavel.orcamento.total || 0)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-500 dark:text-slate-400">Última atualização</span>
+                  <span className="font-medium text-slate-700 dark:text-slate-300 tabular-nums">
+                    {formatDateTimeBR(rascunhoRecuperavel.updatedAtIso)}
+                  </span>
+                </div>
+              </div>
+
+              {erroDescartarRascunho && (
+                <p className="text-xs font-medium text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/60 rounded-xl px-3.5 py-2.5">
+                  {erroDescartarRascunho}
+                </p>
+              )}
+
+              <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center gap-2.5">
+                <button
+                  type="button"
+                  disabled={descartandoRascunho}
+                  onClick={() => void handleDescartarRascunhoRecuperavel()}
+                  className="min-h-[48px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-rose-50 dark:hover:bg-rose-950/30 hover:border-rose-200 dark:hover:border-rose-900/60 text-slate-700 dark:text-slate-200 hover:text-rose-700 dark:hover:text-rose-300 text-sm font-semibold cursor-pointer transition-colors disabled:opacity-60 sm:flex-1"
+                >
+                  {descartandoRascunho ? 'Descartando...' : 'Descartar'}
+                </button>
+                <button
+                  type="button"
+                  disabled={descartandoRascunho}
+                  onClick={handleAceitarRecuperarRascunho}
+                  className="min-h-[48px] px-5 rounded-xl bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 text-white text-sm font-semibold cursor-pointer transition-colors disabled:opacity-60 sm:flex-[1.4]"
+                >
+                  Continuar
+                </button>
+              </div>
+            </motion.div>
+          </div>
         )}
       </AnimatePresence>
     </div>

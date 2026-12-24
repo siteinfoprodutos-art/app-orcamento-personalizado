@@ -7,9 +7,10 @@ import type {Categoria} from '../types/orcamento';
 
 interface AuthScreenProps {
   onSuccess: () => void;
+  avisoSessao?: string | null;
 }
 
-export function AuthScreen({onSuccess}: AuthScreenProps) {
+export function AuthScreen({onSuccess, avisoSessao}: AuthScreenProps) {
   const [modo, setModo] = useState<'login' | 'cadastro'>('login');
   const [email, setEmail] = useState('');
   const [senha, setSenha] = useState('');
@@ -196,6 +197,15 @@ export function AuthScreen({onSuccess}: AuthScreenProps) {
               Criar conta
             </button>
           </div>
+
+          {avisoSessao && !erro && !mensagemSucesso && (
+            <div
+              role="alert"
+              className="mb-4 p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800/70 text-sm text-amber-900 dark:text-amber-200"
+            >
+              {avisoSessao}
+            </div>
+          )}
 
           {erro && (
             <div className="mb-4 p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/70 text-sm text-rose-800 dark:text-rose-200">

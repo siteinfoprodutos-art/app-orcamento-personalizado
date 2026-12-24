@@ -149,17 +149,30 @@ export function criarEstadoInicialDadosCategoria(
   return estado;
 }
 
-export function validarDadosCategoria(
+export interface ErroCampoValidacao {
+  chaveCampo: string;
+  linhaIndex?: number;
+  subchave?: string;
+  inputId: string;
+  mensagem: string;
+}
+
+export function encontrarPrimeiroErroCampo(
   campos: CampoDefinicao[],
   dados: Record<string, unknown>,
-): string | null {
+  idPrefix = '',
+): ErroCampoValidacao | null {
   for (const campo of campos) {
     const valor = dados[campo.chave];
 
     if (campo.tipo === 'grupo_repetivel') {
       const linhas = Array.isArray(valor) ? (valor as Record<string, unknown>[]) : [];
       if (campo.obrigatorio && linhas.length === 0) {
-        return `Adicione pelo menos um item em "${campo.label}".`;
+        return {
+          chaveCampo: campo.chave,
+          inputId: `${idPrefix}grupo-${campo.chave}`,
+          mensagem: `Adicione pelo menos um item em "${campo.label}".`,
+        };
       }
       const subcampos = campo.subcampos || [];
       for (let idx = 0; idx < linhas.length; idx++) {
@@ -168,7 +181,13 @@ export function validarDadosCategoria(
           if (!sub.obrigatorio) continue;
           const v = linha[sub.chave];
           if (v === '' || v === null || v === undefined) {
-            return `Preencha o campo obrigatório "${sub.label}" (linha ${idx + 1} de "${campo.label}").`;
+            return {
+              chaveCampo: campo.chave,
+              linhaIndex: idx,
+              subchave: sub.chave,
+              inputId: `${idPrefix}campo-${campo.chave}-${idx}-${sub.chave}`,
+              mensagem: `Preencha o campo obrigatório "${sub.label}" (item #${idx + 1} de "${campo.label}").`,
+            };
           }
         }
       }
@@ -177,11 +196,22 @@ export function validarDadosCategoria(
 
     if (campo.obrigatorio) {
       if (valor === '' || valor === null || valor === undefined) {
-        return `Preencha o campo obrigatório "${campo.label}".`;
+        return {
+          chaveCampo: campo.chave,
+          inputId: `${idPrefix}campo-${campo.chave}`,
+          mensagem: `Preencha o campo obrigatório "${campo.label}".`,
+        };
       }
     }
   }
   return null;
+}
+
+export function validarDadosCategoria(
+  campos: CampoDefinicao[],
+  dados: Record<string, unknown>,
+): string | null {
+  return encontrarPrimeiroErroCampo(campos, dados)?.mensagem ?? null;
 }
 
 export function obterNomeCategoriaPorLista(
@@ -219,6 +249,7 @@ export function formatarDadosCategoriaParaExibicao(
   ];
 
   for (const chave of chavesOrdenadas) {
+    if (chave.startsWith('_')) continue;
     const val = dados[chave];
     if (val === '' || val === null || val === undefined) continue;
 
@@ -304,6 +335,8 @@ export interface GrupoCategoriaOrcamento {
   subtotalMaoObra: number;
   subtotalMateriais: number;
   subtotalTotal: number;
+  qtdMateriaisComPreco: number;
+  qtdMateriaisSemPreco: number;
   temMateriaisSemPreco: boolean;
 }
 
@@ -434,30 +467,28 @@ export function agruparOrcamentoPorCategoria(
     const maoDeObra = itensDaCategoria.filter((i) => i.tipo === 'mao_de_obra');
     const materiais = itensDaCategoria.filter((i) => i.tipo === 'material');
 
-    const subtotalMaoObra = round2(
-      maoDeObra.reduce((acc, item) => {
-        const sub =
-          item.subtotal !== null && item.subtotal !== undefined
-            ? Number(item.subtotal)
-            : Number(item.quantidade || 0) * Number(item.preco_unitario || 0);
-        return acc + sub;
-      }, 0),
-    );
+    const somaMaoObra = maoDeObra.reduce((acc, item) => {
+      const qtd = Number(item.quantidade || 0);
+      const unit = Number(item.preco_unitario || 0);
+      return acc + qtd * unit;
+    }, 0);
 
-    const subtotalMateriais = round2(
-      materiais.reduce((acc, item) => {
-        if (item.preco_unitario === null || item.preco_unitario === undefined) return acc;
-        const sub =
-          item.subtotal !== null && item.subtotal !== undefined
-            ? Number(item.subtotal)
-            : Number(item.quantidade || 0) * Number(item.preco_unitario || 0);
-        return acc + sub;
-      }, 0),
-    );
+    let qtdMateriaisComPreco = 0;
+    let qtdMateriaisSemPreco = 0;
+    const somaMateriais = materiais.reduce((acc, item) => {
+      if (item.preco_unitario === null || item.preco_unitario === undefined) {
+        qtdMateriaisSemPreco += 1;
+        return acc;
+      }
+      qtdMateriaisComPreco += 1;
+      const qtd = Number(item.quantidade || 0);
+      const unit = Number(item.preco_unitario || 0);
+      return acc + qtd * unit;
+    }, 0);
 
-    const temMateriaisSemPreco = materiais.some(
-      (i) => i.preco_unitario === null || i.preco_unitario === undefined,
-    );
+    const subtotalMaoObra = round2(somaMaoObra);
+    const subtotalMateriais = round2(somaMateriais);
+    const temMateriaisSemPreco = qtdMateriaisSemPreco > 0;
 
     const dados = mapaDados[catId] || null;
     const camposResumo = formatarDadosCategoriaParaExibicao(dados, catObj);
@@ -472,7 +503,9 @@ export function agruparOrcamentoPorCategoria(
       materiais,
       subtotalMaoObra,
       subtotalMateriais,
-      subtotalTotal: round2(subtotalMaoObra + subtotalMateriais),
+      subtotalTotal: round2(somaMaoObra + somaMateriais),
+      qtdMateriaisComPreco,
+      qtdMateriaisSemPreco,
       temMateriaisSemPreco,
     };
   });

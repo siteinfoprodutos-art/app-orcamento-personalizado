@@ -1,33 +1,54 @@
 import {
+  Banknote,
   Briefcase,
   Building2,
   Check,
   CheckCircle2,
   ClipboardCopy,
+  Copy,
+  CreditCard,
   Download,
   Hammer,
+  Landmark,
   MessageCircle,
   Package,
   Phone,
+  QrCode,
+  Receipt,
   ThumbsDown,
   ThumbsUp,
+  Wallet,
   XCircle,
 } from 'lucide-react';
 import {AnimatePresence, motion} from 'motion/react';
-import {useEffect, useState} from 'react';
+import {useEffect, useMemo, useState} from 'react';
 import {PublicQuoteSkeleton} from './Skeletons';
-import {agruparOrcamentoPorCategoria} from '../lib/dynamicFields';
+import {agruparOrcamentoPorCategoria, round2} from '../lib/dynamicFields';
 import {copyMaterialsList, downloadMaterialsList} from '../lib/exportMaterials';
 import {
+  formatarQuantidadeComUnidade,
   formatCurrency,
   formatDateBR,
-  formatNumber,
+  formatItemCalculo,
   formatQuoteCode,
+  formatSubtotalMateriais,
   formatValidityDateBR,
   onlyDigits,
 } from '../lib/format';
+import {formatarContaMaoObraItem} from '../lib/serviceCalculator';
+import {
+  formatarChavePixExibicao,
+  gerarCodigoPixEMV,
+  gerarQrCodeDataUrl,
+  labelTipoChavePix,
+} from '../lib/pix';
 import {getSupabase} from '../lib/supabase';
-import type {OrcamentoPublico} from '../types/orcamento';
+import type {
+  FormaPagamento,
+  OrcamentoPublico,
+  PagamentoStatus,
+  TipoChavePix,
+} from '../types/orcamento';
 
 interface PublicOrcamentoPageProps {
   token: string;
@@ -40,7 +61,10 @@ export function PublicOrcamentoPage({token}: PublicOrcamentoPageProps) {
   const [confirmando, setConfirmando] = useState<'aprovado' | 'recusado' | null>(null);
   const [respondendo, setRespondendo] = useState(false);
   const [copiadoLista, setCopiadoLista] = useState(false);
+  const [copiadoPix, setCopiadoPix] = useState(false);
   const [recemAprovado, setRecemAprovado] = useState(false);
+  const [modoValorPix, setModoValorPix] = useState<'entrada' | 'total'>('entrada');
+  const [pixQrUrl, setPixQrUrl] = useState<string | null>(null);
 
   const carregarOrcamento = async () => {
     setCarregando(true);
@@ -64,13 +88,25 @@ export function PublicOrcamentoPage({token}: PublicOrcamentoPageProps) {
             ...raw.orcamento,
             perfil: raw.perfil ?? raw.orcamento.perfil,
             itens: raw.itens ?? raw.itens_orcamento ?? raw.orcamento.itens ?? [],
+            formas_pagamento:
+              raw.formas_pagamento ?? raw.orcamento.formas_pagamento ?? [],
           }
         : {
             ...raw,
             itens: raw.itens ?? raw.itens_orcamento ?? [],
+            formas_pagamento: raw.formas_pagamento ?? [],
           };
 
       setOrcamento(normalized);
+      if (
+        typeof normalized.entrada_percentual === 'number' &&
+        normalized.entrada_percentual > 0 &&
+        normalized.entrada_percentual < 100
+      ) {
+        setModoValorPix('entrada');
+      } else {
+        setModoValorPix('total');
+      }
     } catch {
       setErro('Não foi possível carregar este orçamento agora. Tente atualizar a página.');
     } finally {
@@ -82,6 +118,76 @@ export function PublicOrcamentoPage({token}: PublicOrcamentoPageProps) {
     carregarOrcamento();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
+
+  const pixCalculado = useMemo(() => {
+    if (!orcamento || orcamento.status !== 'aprovado') return null;
+    const formasAtivas = (orcamento.formas_pagamento || []).filter((f) => f.ativo);
+    const pixForma = formasAtivas.find((f) => f.tipo === 'pix');
+    if (!pixForma || !pixForma.detalhes) return null;
+
+    const d = pixForma.detalhes;
+    const tipoChave = (String(d.tipo_chave || 'cpf') as TipoChavePix);
+    const chave = String(d.chave || '');
+    const nomeBeneficiario = String(
+      d.nome_beneficiario || orcamento.perfil?.nome_empresa || '',
+    );
+    const cidade = String(d.cidade || orcamento.perfil?.cidade || '');
+
+    const mostrarPrecos = orcamento.mostrar_precos_materiais !== false;
+    const baseTotal = mostrarPrecos ? orcamento.total : orcamento.total_mao_de_obra;
+    const temEntrada =
+      typeof orcamento.entrada_percentual === 'number' &&
+      orcamento.entrada_percentual > 0 &&
+      orcamento.entrada_percentual < 100;
+    const valEntrada = temEntrada
+      ? round2(baseTotal * ((orcamento.entrada_percentual as number) / 100))
+      : baseTotal;
+
+    const valorCobrado =
+      temEntrada && modoValorPix === 'entrada' ? valEntrada : baseTotal;
+
+    const payload = gerarCodigoPixEMV({
+      tipoChave,
+      chave,
+      nomeBeneficiario,
+      cidade,
+      valor: valorCobrado > 0 ? valorCobrado : null,
+      txid: formatQuoteCode(orcamento.id),
+    });
+
+    if (!payload) return null;
+
+    return {
+      payload,
+      tipoChave,
+      chave,
+      nomeBeneficiario,
+      cidade,
+      valorCobrado,
+      temEntrada,
+      percentualEntrada: orcamento.entrada_percentual as number,
+      valEntrada,
+      baseTotal,
+    };
+  }, [orcamento, modoValorPix]);
+
+  useEffect(() => {
+    let ativo = true;
+    if (!pixCalculado?.payload) {
+      setPixQrUrl(null);
+      return;
+    }
+    gerarQrCodeDataUrl(pixCalculado.payload, 240)
+      .then((url) => {
+        if (ativo) setPixQrUrl(url);
+      })
+      .catch(() => {
+        if (ativo) setPixQrUrl(null);
+      });
+    return () => {
+      ativo = false;
+    };
+  }, [pixCalculado?.payload]);
 
   const handleResponder = async (decisao: 'aprovado' | 'recusado') => {
     setRespondendo(true);
@@ -143,8 +249,24 @@ export function PublicOrcamentoPage({token}: PublicOrcamentoPageProps) {
   const todosItens = orcamento.itens || [];
   const mostrarPrecosMateriais = orcamento.mostrar_precos_materiais !== false;
   const totalVisivel = mostrarPrecosMateriais
-    ? orcamento.valor_total
-    : orcamento.total_mao_obra;
+    ? orcamento.total
+    : orcamento.total_mao_de_obra;
+  const validadeDias =
+    typeof orcamento.validade_dias === 'number' && orcamento.validade_dias > 0
+      ? orcamento.validade_dias
+      : 15;
+  const temEntrada =
+    typeof orcamento.entrada_percentual === 'number' &&
+    orcamento.entrada_percentual > 0 &&
+    orcamento.entrada_percentual < 100;
+  const valorEntrada = temEntrada
+    ? round2(totalVisivel * ((orcamento.entrada_percentual as number) / 100))
+    : 0;
+  const valorRestante = temEntrada ? round2(totalVisivel - valorEntrada) : 0;
+  const formasAtivas: FormaPagamento[] = (orcamento.formas_pagamento || []).filter(
+    (f) => f.ativo,
+  );
+  const pagamentoStatus: PagamentoStatus = orcamento.pagamento_status || 'pendente';
 
   const empresaNome = orcamento.perfil?.nome_empresa || 'Profissional Responsável';
 
@@ -195,6 +317,16 @@ export function PublicOrcamentoPage({token}: PublicOrcamentoPageProps) {
     );
   };
 
+  const handleCopiarPix = async (payload: string) => {
+    try {
+      await navigator.clipboard.writeText(payload);
+      setCopiadoPix(true);
+      setTimeout(() => setCopiadoPix(false), 2500);
+    } catch {
+      // Silencioso caso bloqueado
+    }
+  };
+
   return (
     <div className="min-h-screen bg-[#F8F9FB] dark:bg-[#0B0F17] py-5 sm:py-10 px-4 pb-32">
       <div className="max-w-3xl mx-auto space-y-5">
@@ -241,7 +373,7 @@ export function PublicOrcamentoPage({token}: PublicOrcamentoPageProps) {
                 Emitido em {formatDateBR(orcamento.criado_em)}
               </div>
               <div className="text-xs text-slate-500 dark:text-slate-400">
-                Válido até {formatValidityDateBR(orcamento.criado_em)}
+                Válido até {formatValidityDateBR(orcamento.criado_em, validadeDias)}
               </div>
               <div className="text-sm font-semibold text-[#111827] dark:text-slate-100 mt-1 flex sm:justify-end items-center gap-1.5">
                 <Briefcase className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
@@ -285,6 +417,17 @@ export function PublicOrcamentoPage({token}: PublicOrcamentoPageProps) {
                         : 'Cliente'}
                     </p>
                   )}
+                  <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/80 dark:bg-slate-900/70 border border-emerald-200/80 dark:border-emerald-800/70 text-xs font-semibold text-emerald-900 dark:text-emerald-200">
+                    <Wallet className="w-3.5 h-3.5" />
+                    <span>
+                      Status do pagamento:{' '}
+                      {pagamentoStatus === 'pago'
+                        ? 'Pago'
+                        : pagamentoStatus === 'parcial'
+                          ? 'Parcial'
+                          : 'Pendente'}
+                    </span>
+                  </div>
                 </div>
               </div>
               {proWhatsApp && (
@@ -361,11 +504,16 @@ export function PublicOrcamentoPage({token}: PublicOrcamentoPageProps) {
           </div>
         </section>
 
-        {/* Seções agrupadas por categoria, com subtotal de cada uma */}
+        {/* Seções agrupadas por categoria (Ordem: Serviço → Materiais → Mão de obra → Subtotal) */}
         {grupos.map((grupo) => {
           const subtotalCategoriaVisivel = mostrarPrecosMateriais
             ? grupo.subtotalTotal
             : grupo.subtotalMaoObra;
+          const matSub = formatSubtotalMateriais(
+            grupo.subtotalMateriais,
+            grupo.qtdMateriaisComPreco,
+            grupo.qtdMateriaisSemPreco,
+          );
 
           return (
             <section
@@ -393,9 +541,12 @@ export function PublicOrcamentoPage({token}: PublicOrcamentoPageProps) {
               </div>
 
               <div className="p-5 space-y-5">
-                {/* Especificações da categoria */}
+                {/* 1. Dados do serviço / Especificações */}
                 {grupo.camposResumo.length > 0 && (
                   <div className="space-y-2 text-sm pb-4 border-b border-slate-100 dark:border-slate-800">
+                    <div className="text-xs font-bold text-slate-500 dark:text-slate-400">
+                      Dados do serviço
+                    </div>
                     {grupo.camposResumo.map((campo, idx) => (
                       <div key={idx} className="space-y-1">
                         <div className="flex items-center justify-between gap-3">
@@ -418,63 +569,27 @@ export function PublicOrcamentoPage({token}: PublicOrcamentoPageProps) {
                   </div>
                 )}
 
-                {/* Mão de Obra da categoria */}
+                {/* 2. Materiais da categoria */}
                 <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2 text-sm font-bold text-[#111827] dark:text-slate-100">
-                      <Hammer className="w-4 h-4 text-teal-700 dark:text-teal-400" />
-                      <span>Serviços e Mão de Obra</span>
-                    </div>
-                    <span className="text-sm font-bold text-[#111827] dark:text-slate-100 tabular-nums">
-                      {formatCurrency(grupo.subtotalMaoObra)}
-                    </span>
-                  </div>
-                  <div className="border border-slate-200 dark:border-slate-800 rounded-xl divide-y divide-slate-200 dark:divide-slate-800">
-                    {grupo.maoDeObra.length === 0 ? (
-                      <div className="px-4 py-3 text-sm text-slate-500 dark:text-slate-400">
-                        Nenhum item de serviço listado.
-                      </div>
-                    ) : (
-                      grupo.maoDeObra.map((item, idx) => {
-                        const unit = Number(item.preco_unitario || 0);
-                        const sub =
-                          item.subtotal !== null && item.subtotal !== undefined
-                            ? Number(item.subtotal)
-                            : Number(item.quantidade || 0) * unit;
-                        return (
-                          <div
-                            key={item.id || idx}
-                            className="px-4 py-3 flex items-center justify-between gap-4 text-sm"
-                          >
-                            <div className="min-w-0">
-                              <div className="font-medium text-[#111827] dark:text-slate-100">
-                                {item.descricao}
-                              </div>
-                              <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                                {formatNumber(item.quantidade, item.quantidade % 1 === 0 ? 0 : 2)}{' '}
-                                {item.unidade} × {formatCurrency(unit)}
-                              </div>
-                            </div>
-                            <div className="font-semibold text-[#111827] dark:text-slate-100 tabular-nums shrink-0">
-                              {formatCurrency(sub)}
-                            </div>
-                          </div>
-                        );
-                      })
-                    )}
-                  </div>
-                </div>
-
-                {/* Materiais da categoria */}
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 text-sm font-bold text-[#111827] dark:text-slate-100">
                       <Package className="w-4 h-4 text-teal-700 dark:text-teal-400" />
                       <span>Materiais</span>
                     </div>
                     {mostrarPrecosMateriais && (
-                      <span className="text-sm font-bold text-[#111827] dark:text-slate-100 tabular-nums">
-                        {formatCurrency(grupo.subtotalMateriais)}
+                      <span
+                        className={`text-sm font-bold tabular-nums text-right ${
+                          matSub.apenasAConsultar
+                            ? 'text-amber-700 dark:text-amber-400 text-xs sm:text-sm'
+                            : 'text-[#111827] dark:text-slate-100'
+                        }`}
+                      >
+                        {matSub.texto}
+                        {matSub.complemento && (
+                          <span className="block text-[11px] font-medium text-amber-700 dark:text-amber-400">
+                            {matSub.complemento}
+                          </span>
+                        )}
                       </span>
                     )}
                   </div>
@@ -485,12 +600,75 @@ export function PublicOrcamentoPage({token}: PublicOrcamentoPageProps) {
                       </div>
                     ) : (
                       grupo.materiais.map((item, idx) => {
-                        const semPreco =
-                          item.preco_unitario === null || item.preco_unitario === undefined;
-                        const sub =
-                          item.subtotal !== null && item.subtotal !== undefined
-                            ? Number(item.subtotal)
-                            : Number(item.quantidade || 0) * Number(item.preco_unitario || 0);
+                        const calc = formatItemCalculo(
+                          item.quantidade,
+                          item.unidade,
+                          item.preco_unitario,
+                        );
+                        return (
+                          <div
+                            key={item.id || idx}
+                            className="px-4 py-3 flex items-center justify-between gap-4 text-sm"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-medium text-[#111827] dark:text-slate-100">
+                                {item.descricao}
+                              </div>
+                              <div
+                                className={`text-xs tabular-nums ${
+                                  mostrarPrecosMateriais && calc.semPreco
+                                    ? 'text-amber-700 dark:text-amber-400'
+                                    : 'text-slate-500 dark:text-slate-400'
+                                }`}
+                              >
+                                {mostrarPrecosMateriais
+                                  ? calc.semPreco
+                                    ? calc.contaCompleta
+                                    : `${calc.contaSemResultado} =`
+                                  : formatarQuantidadeComUnidade(item.quantidade, item.unidade)}
+                              </div>
+                            </div>
+                            {mostrarPrecosMateriais && !calc.semPreco && (
+                              <div className="font-bold text-[#111827] dark:text-slate-100 tabular-nums shrink-0">
+                                {calc.subtotalFormatado}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+
+                {/* 3. Mão de Obra da categoria (por último) */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2 text-sm font-bold text-[#111827] dark:text-slate-100">
+                      <Hammer className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+                      <span>Mão de Obra</span>
+                    </div>
+                    <span className="text-sm font-bold text-[#111827] dark:text-slate-100 tabular-nums">
+                      {formatCurrency(grupo.subtotalMaoObra)}
+                    </span>
+                  </div>
+                  <div className="border border-slate-200 dark:border-slate-800 rounded-xl divide-y divide-slate-200 dark:divide-slate-800">
+                    {grupo.maoDeObra.length === 0 ? (
+                      <div className="px-4 py-3 text-sm text-slate-500 dark:text-slate-400">
+                        Nenhum item de mão de obra listado.
+                      </div>
+                    ) : (
+                      grupo.maoDeObra.map((item, idx) => {
+                        const contaMO = formatarContaMaoObraItem(
+                          grupo.dados,
+                          item.quantidade,
+                          item.unidade,
+                          Number(item.preco_unitario || 0),
+                        );
+                        const calc = formatItemCalculo(
+                          item.quantidade,
+                          item.unidade,
+                          Number(item.preco_unitario || 0),
+                        );
                         return (
                           <div
                             key={item.id || idx}
@@ -501,40 +679,78 @@ export function PublicOrcamentoPage({token}: PublicOrcamentoPageProps) {
                                 {item.descricao}
                               </div>
                               <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                                {formatNumber(item.quantidade, item.quantidade % 1 === 0 ? 0 : 2)}{' '}
-                                {item.unidade}
-                                {mostrarPrecosMateriais && (
-                                  <>
-                                    {' '}
-                                    ×{' '}
-                                    {semPreco
-                                      ? 'preço a consultar'
-                                      : formatCurrency(Number(item.preco_unitario))}
-                                  </>
-                                )}
+                                {contaMO || `${calc.contaSemResultado} =`}
                               </div>
                             </div>
-                            {mostrarPrecosMateriais && (
-                              <div
-                                className={`font-semibold tabular-nums shrink-0 ${
-                                  semPreco
-                                    ? 'text-amber-700 dark:text-amber-400 text-xs'
-                                    : 'text-[#111827] dark:text-slate-100'
-                                }`}
-                              >
-                                {semPreco ? 'Preço a consultar' : formatCurrency(sub)}
-                              </div>
-                            )}
+                            <div className="font-bold text-[#111827] dark:text-slate-100 tabular-nums shrink-0">
+                              {calc.subtotalFormatado}
+                            </div>
                           </div>
                         );
                       })
                     )}
                   </div>
                 </div>
+
+                {/* 4. Subtotal da categoria */}
+                <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 text-sm sm:text-base tabular-nums">
+                  <span className="font-semibold text-slate-600 dark:text-slate-400">
+                    Subtotal {grupo.nome}
+                  </span>
+                  <span className="font-bold text-teal-700 dark:text-teal-400">
+                    {formatCurrency(subtotalCategoriaVisivel)}
+                  </span>
+                </div>
               </div>
             </section>
           );
         })}
+
+        {/* Resumo final logo após todas as seções: Materiais → Mão de Obra → Total Geral */}
+        {(() => {
+          const qtdMatComPreco = grupos.reduce((acc, g) => acc + g.qtdMateriaisComPreco, 0);
+          const qtdMatSemPreco = grupos.reduce((acc, g) => acc + g.qtdMateriaisSemPreco, 0);
+          const totalMatInfo = formatSubtotalMateriais(
+            orcamento.total_materiais,
+            qtdMatComPreco,
+            qtdMatSemPreco,
+          );
+          return (
+            <section className="bg-teal-50/70 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800/80 rounded-2xl p-5 sm:p-6 space-y-2.5 tabular-nums shadow-[0_1px_3px_rgba(15,23,42,0.04)]">
+              {mostrarPrecosMateriais && (
+                <div className="flex items-center justify-between text-sm text-slate-700 dark:text-slate-300">
+                  <span>Total Materiais</span>
+                  <span
+                    className={`font-semibold ${
+                      totalMatInfo.apenasAConsultar ? 'text-amber-700 dark:text-amber-400' : ''
+                    }`}
+                  >
+                    {totalMatInfo.texto}
+                    {totalMatInfo.complemento && (
+                      <span className="text-amber-700 dark:text-amber-400 ml-1">
+                        ({totalMatInfo.complemento})
+                      </span>
+                    )}
+                  </span>
+                </div>
+              )}
+              <div className="flex items-center justify-between text-sm text-slate-700 dark:text-slate-300">
+                <span>Total Mão de Obra</span>
+                <span className="font-semibold">
+                  {formatCurrency(orcamento.total_mao_de_obra)}
+                </span>
+              </div>
+              <div className="pt-3 border-t border-teal-200/80 dark:border-teal-800/80 flex items-center justify-between gap-3">
+                <span className="text-base font-bold text-teal-950 dark:text-teal-100">
+                  {mostrarPrecosMateriais ? 'Total Geral' : 'Total de Mão de Obra'}
+                </span>
+                <span className="text-2xl sm:text-3xl font-bold text-teal-700 dark:text-teal-300">
+                  {formatCurrency(totalVisivel)}
+                </span>
+              </div>
+            </section>
+          );
+        })()}
 
         {/* Exportar lista completa de materiais quando aprovado */}
         {orcamento.status === 'aprovado' && temMateriais && (
@@ -574,23 +790,251 @@ export function PublicOrcamentoPage({token}: PublicOrcamentoPageProps) {
           </section>
         )}
 
-        {orcamento.observacoes && (
-          <section className="bg-white dark:bg-[#131924] border border-slate-200/90 dark:border-slate-800 rounded-2xl p-5 shadow-[0_1px_3px_rgba(15,23,42,0.04)]">
-            <h2 className="text-sm font-bold text-[#111827] dark:text-slate-100 mb-1">
+        {/* Formas de pagamento ativas (liberadas após aprovação) */}
+        {orcamento.status === 'aprovado' && formasAtivas.length > 0 && (
+          <section className="bg-white dark:bg-[#131924] border border-slate-200/90 dark:border-slate-800 rounded-2xl p-5 sm:p-6 space-y-5 shadow-[0_1px_3px_rgba(15,23,42,0.04)]">
+            <div className="flex items-center gap-2.5">
+              <Wallet className="w-5 h-5 text-teal-700 dark:text-teal-400 shrink-0" />
+              <div>
+                <h2 className="text-base sm:text-lg font-bold text-[#111827] dark:text-slate-100">
+                  Formas de pagamento
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Escolha a opção mais prática para efetuar o pagamento com o profissional
+                </p>
+              </div>
+            </div>
+
+            {/* Bloco Pix com QR Code e Copia e Cola */}
+            {pixCalculado && (
+              <div className="rounded-2xl border border-teal-200 dark:border-teal-800/80 bg-teal-50/50 dark:bg-teal-950/25 p-4 sm:p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-sm font-bold text-teal-950 dark:text-teal-100">
+                    <QrCode className="w-5 h-5 text-teal-700 dark:text-teal-400" />
+                    <span>Pagar com Pix</span>
+                  </div>
+                  <span className="text-lg font-bold text-teal-700 dark:text-teal-300 tabular-nums">
+                    {formatCurrency(pixCalculado.valorCobrado)}
+                  </span>
+                </div>
+
+                {pixCalculado.temEntrada && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setModoValorPix('entrada')}
+                      className={`min-h-[46px] px-3 rounded-xl border text-xs sm:text-sm font-semibold transition-colors cursor-pointer tabular-nums ${
+                        modoValorPix === 'entrada'
+                          ? 'bg-teal-700 border-teal-700 text-white'
+                          : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                      }`}
+                    >
+                      Entrada ({pixCalculado.percentualEntrada}%) ·{' '}
+                      {formatCurrency(pixCalculado.valEntrada)}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setModoValorPix('total')}
+                      className={`min-h-[46px] px-3 rounded-xl border text-xs sm:text-sm font-semibold transition-colors cursor-pointer tabular-nums ${
+                        modoValorPix === 'total'
+                          ? 'bg-teal-700 border-teal-700 text-white'
+                          : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                      }`}
+                    >
+                      Valor total · {formatCurrency(pixCalculado.baseTotal)}
+                    </button>
+                  </div>
+                )}
+
+                <div className="flex flex-col sm:flex-row items-center gap-5">
+                  {pixQrUrl && (
+                    <div className="p-2.5 bg-white rounded-2xl border border-slate-200 shadow-xs shrink-0">
+                      <img
+                        src={pixQrUrl}
+                        alt="QR Code Pix para pagamento"
+                        className="w-44 h-44 object-contain"
+                      />
+                    </div>
+                  )}
+
+                  <div className="flex-1 w-full space-y-3">
+                    <div className="space-y-1 text-xs sm:text-sm text-slate-700 dark:text-slate-300">
+                      <div>
+                        <span className="text-slate-500 dark:text-slate-400">Beneficiário: </span>
+                        <strong>{pixCalculado.nomeBeneficiario}</strong>
+                      </div>
+                      {pixCalculado.cidade && (
+                        <div>
+                          <span className="text-slate-500 dark:text-slate-400">Cidade: </span>
+                          <strong>{pixCalculado.cidade}</strong>
+                        </div>
+                      )}
+                      <div>
+                        <span className="text-slate-500 dark:text-slate-400">
+                          Chave ({labelTipoChavePix(pixCalculado.tipoChave)}):{' '}
+                        </span>
+                        <strong className="break-all">
+                          {formatarChavePixExibicao(
+                            pixCalculado.tipoChave,
+                            pixCalculado.chave,
+                          )}
+                        </strong>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => handleCopiarPix(pixCalculado.payload)}
+                      className="w-full min-h-[48px] px-4 rounded-xl bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 text-white font-semibold text-sm inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                    >
+                      {copiadoPix ? (
+                        <>
+                          <Check className="w-4 h-4" />
+                          <span>Código Pix copiado!</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-4 h-4" />
+                          <span>Copiar código Pix</span>
+                        </>
+                      )}
+                    </button>
+
+                    <div className="text-[11px] font-mono break-all bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2.5 text-slate-600 dark:text-slate-400 max-h-20 overflow-y-auto">
+                      {pixCalculado.payload}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Demais formas ativas */}
+            {formasAtivas.some((f) => f.tipo !== 'pix') && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {formasAtivas
+                  .filter((f) => f.tipo !== 'pix')
+                  .map((forma) => {
+                    const d = forma.detalhes || {};
+                    if (forma.tipo === 'cartao_credito') {
+                      const maxP = Number(d.max_parcelas) || 0;
+                      const juros = String(d.observacao_juros || '').trim();
+                      return (
+                        <div
+                          key={forma.tipo}
+                          className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 space-y-1"
+                        >
+                          <div className="flex items-center gap-2 text-sm font-bold text-[#111827] dark:text-slate-100">
+                            <CreditCard className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+                            <span>Cartão de crédito</span>
+                          </div>
+                          {maxP > 0 && (
+                            <p className="text-xs text-slate-600 dark:text-slate-400">
+                              Até <strong>{maxP}x</strong>
+                              {juros ? ` · ${juros}` : ''}
+                            </p>
+                          )}
+                          {!maxP && juros && (
+                            <p className="text-xs text-slate-600 dark:text-slate-400">{juros}</p>
+                          )}
+                        </div>
+                      );
+                    }
+                    if (forma.tipo === 'transferencia') {
+                      const banco = String(d.banco || '').trim();
+                      const agencia = String(d.agencia || '').trim();
+                      const conta = String(d.conta || '').trim();
+                      const titular = String(d.titular || '').trim();
+                      const documento = String(d.documento || '').trim();
+                      return (
+                        <div
+                          key={forma.tipo}
+                          className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 space-y-1 sm:col-span-2"
+                        >
+                          <div className="flex items-center gap-2 text-sm font-bold text-[#111827] dark:text-slate-100">
+                            <Landmark className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+                            <span>Transferência bancária</span>
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-0.5 text-xs text-slate-600 dark:text-slate-400 pt-1">
+                            {banco && <div>Banco: <strong>{banco}</strong></div>}
+                            {agencia && <div>Agência: <strong>{agencia}</strong></div>}
+                            {conta && <div>Conta: <strong>{conta}</strong></div>}
+                            {titular && <div>Titular: <strong>{titular}</strong></div>}
+                            {documento && <div>CPF/CNPJ: <strong>{documento}</strong></div>}
+                          </div>
+                        </div>
+                      );
+                    }
+                    if (forma.tipo === 'outro') {
+                      const desc = String(d.descricao || '').trim();
+                      return (
+                        <div
+                          key={forma.tipo}
+                          className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 space-y-1"
+                        >
+                          <div className="flex items-center gap-2 text-sm font-bold text-[#111827] dark:text-slate-100">
+                            <Wallet className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+                            <span>Outra forma</span>
+                          </div>
+                          {desc && (
+                            <p className="text-xs text-slate-600 dark:text-slate-400">{desc}</p>
+                          )}
+                        </div>
+                      );
+                    }
+
+                    const meta =
+                      forma.tipo === 'dinheiro'
+                        ? {label: 'Dinheiro', Icon: Banknote}
+                        : forma.tipo === 'cartao_debito'
+                          ? {label: 'Cartão de débito', Icon: CreditCard}
+                          : {label: 'Boleto bancário', Icon: Receipt};
+                    const FormaIcon = meta.Icon;
+                    return (
+                      <div
+                        key={forma.tipo}
+                        className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 flex items-center gap-2 text-sm font-bold text-[#111827] dark:text-slate-100"
+                      >
+                        <FormaIcon className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+                        <span>{meta.label}</span>
+                      </div>
+                    );
+                  })}
+              </div>
+            )}
+          </section>
+        )}
+
+        {(temEntrada || orcamento.condicoes_pagamento || orcamento.observacoes) && (
+          <section className="bg-white dark:bg-[#131924] border border-slate-200/90 dark:border-slate-800 rounded-2xl p-5 shadow-[0_1px_3px_rgba(15,23,42,0.04)] space-y-2.5">
+            <h2 className="text-sm font-bold text-[#111827] dark:text-slate-100">
               Observações e Condições
             </h2>
-            <p className="text-sm text-slate-600 dark:text-slate-300 whitespace-pre-line">
-              {orcamento.observacoes}
-            </p>
+            {temEntrada && (
+              <p className="text-sm text-teal-800 dark:text-teal-300 tabular-nums">
+                Entrada de <strong>{orcamento.entrada_percentual}%</strong>:{' '}
+                <strong>{formatCurrency(valorEntrada)}</strong> · Saldo restante:{' '}
+                <strong>{formatCurrency(valorRestante)}</strong>
+              </p>
+            )}
+            {orcamento.condicoes_pagamento && (
+              <p className="text-sm text-slate-700 dark:text-slate-200 whitespace-pre-line">
+                {orcamento.condicoes_pagamento}
+              </p>
+            )}
+            {orcamento.observacoes && (
+              <p className="text-sm text-slate-600 dark:text-slate-300 whitespace-pre-line">
+                {orcamento.observacoes}
+              </p>
+            )}
           </section>
         )}
       </div>
 
-      {/* Rodapé fixo para Aprovar e Recusar quando pendente */}
-      {orcamento.status === 'pendente' && (
-        <div className="fixed bottom-0 left-0 right-0 z-40 bg-white/95 dark:bg-[#131924]/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 px-4 py-3 pb-safe shadow-[0_-6px_24px_rgba(15,23,42,0.08)]">
-          <div className="max-w-3xl mx-auto">
-            {confirmando ? (
+      {/* Rodapé fixo sempre visível com o total (e botões Aprovar/Recusar quando pendente) */}
+      <div className="fixed bottom-0 left-0 right-0 z-40 bg-white/95 dark:bg-[#131924]/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 px-4 py-3 pb-safe shadow-[0_-6px_24px_rgba(15,23,42,0.08)]">
+        <div className="max-w-3xl mx-auto space-y-2.5">
+          {orcamento.status === 'pendente' ? (
+            confirmando ? (
               <div className="space-y-2.5">
                 <p className="text-sm font-semibold text-[#111827] dark:text-slate-100 text-center">
                   {confirmando === 'aprovado'
@@ -625,28 +1069,47 @@ export function PublicOrcamentoPage({token}: PublicOrcamentoPageProps) {
                 </div>
               </div>
             ) : (
-              <div className="grid grid-cols-2 gap-3">
-                <button
-                  type="button"
-                  onClick={() => setConfirmando('recusado')}
-                  className="min-h-[52px] px-4 rounded-xl border border-rose-300 dark:border-rose-800 bg-white dark:bg-slate-900 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-700 dark:text-rose-300 font-bold text-sm sm:text-base inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  <ThumbsDown className="w-5 h-5 shrink-0" />
-                  <span>Recusar</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmando('aprovado')}
-                  className="min-h-[52px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm sm:text-base inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap shadow-sm"
-                >
-                  <ThumbsUp className="w-5 h-5 shrink-0" />
-                  <span>Aprovar</span>
-                </button>
-              </div>
-            )}
-          </div>
+              <>
+                <div className="flex items-center justify-between text-xs sm:text-sm tabular-nums px-0.5">
+                  <span className="font-medium text-slate-500 dark:text-slate-400">
+                    {mostrarPrecosMateriais ? 'Total Geral' : 'Total de Mão de Obra'}
+                  </span>
+                  <span className="text-base sm:text-lg font-bold text-teal-700 dark:text-teal-300">
+                    {formatCurrency(totalVisivel)}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmando('recusado')}
+                    className="min-h-[52px] px-4 rounded-xl border border-rose-300 dark:border-rose-800 bg-white dark:bg-slate-900 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-700 dark:text-rose-300 font-bold text-sm sm:text-base inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <ThumbsDown className="w-5 h-5 shrink-0" />
+                    <span>Recusar</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmando('aprovado')}
+                    className="min-h-[52px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm sm:text-base inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap shadow-sm"
+                  >
+                    <ThumbsUp className="w-5 h-5 shrink-0" />
+                    <span>Aprovar</span>
+                  </button>
+                </div>
+              </>
+            )
+          ) : (
+            <div className="flex items-center justify-between gap-3 py-0.5 tabular-nums">
+              <span className="text-xs sm:text-sm font-semibold text-slate-600 dark:text-slate-300">
+                {mostrarPrecosMateriais ? 'Total Geral' : 'Total de Mão de Obra'}
+              </span>
+              <span className="text-lg sm:text-xl font-bold text-teal-700 dark:text-teal-300">
+                {formatCurrency(totalVisivel)}
+              </span>
+            </div>
+          )}
         </div>
-      )}
+      </div>
     </div>
   );
 }

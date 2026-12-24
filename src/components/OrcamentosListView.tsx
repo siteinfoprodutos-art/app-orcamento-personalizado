@@ -6,16 +6,20 @@ import {
   CopyPlus,
   Eye,
   EyeOff,
+  FileDown,
+  FileEdit,
   FilePlus2,
   MessageCircle,
   PackageCheck,
   Search,
   Trash2,
+  Wallet,
   X,
   XCircle,
 } from 'lucide-react';
-import {useMemo, useState} from 'react';
+import {useEffect, useMemo, useState} from 'react';
 import {EmptyStateIllustration} from './EmptyStateIllustration';
+import {PdfPreviewModal} from './PdfPreviewModal';
 import {formatarCategoriasDoOrcamentoTexto} from '../lib/dynamicFields';
 import {
   buildPublicQuoteUrl,
@@ -27,7 +31,9 @@ import {
 import {getCachedRuntimeConfig} from '../lib/supabase';
 import type {
   Categoria,
+  FormaPagamento,
   Orcamento,
+  PagamentoStatus,
   Perfil,
   ResponsavelMateriais,
   StatusOrcamento,
@@ -37,12 +43,18 @@ interface OrcamentoCardProps {
   orcamento: Orcamento;
   perfil: Perfil | null;
   categorias: Categoria[];
+  formasPagamento?: FormaPagamento[];
   onAbrirOrcamento: (orcamento: Orcamento) => void;
   onDuplicarOrcamento: (orcamento: Orcamento) => void;
+  onContinuarRascunho?: (orcamento: Orcamento) => void;
   onExcluirOrcamento: (orcamentoId: string) => Promise<void>;
   onAtualizarResponsavelMateriais: (
     orcamentoId: string,
     responsavel: ResponsavelMateriais,
+  ) => Promise<void>;
+  onAtualizarPagamentoStatus: (
+    orcamentoId: string,
+    status: PagamentoStatus,
   ) => Promise<void>;
 }
 
@@ -50,14 +62,18 @@ export function OrcamentoCard({
   orcamento,
   perfil,
   categorias,
+  formasPagamento = [],
   onAbrirOrcamento,
   onDuplicarOrcamento,
+  onContinuarRascunho,
   onExcluirOrcamento,
   onAtualizarResponsavelMateriais,
+  onAtualizarPagamentoStatus,
 }: OrcamentoCardProps) {
   const [copiado, setCopiado] = useState(false);
   const [confirmandoExclusao, setConfirmandoExclusao] = useState(false);
   const [excluindo, setExcluindo] = useState(false);
+  const [pdfPreviewAberto, setPdfPreviewAberto] = useState(false);
 
   const runtimeAppUrl = getCachedRuntimeConfig()?.appUrl || '';
   const publicUrl = buildPublicQuoteUrl(orcamento.token_publico, runtimeAppUrl);
@@ -69,8 +85,16 @@ export function OrcamentoCard({
     categorias,
   );
 
-  const statusConfig =
-    orcamento.status === 'aprovado'
+  const ehRascunho = orcamento.status === 'rascunho';
+  const statusConfig = ehRascunho
+    ? {
+        label: 'Rascunho',
+        textClass: 'text-slate-700 dark:text-slate-200',
+        surfaceClass:
+          'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700',
+        Icon: FileEdit,
+      }
+    : orcamento.status === 'aprovado'
       ? {
           label: 'Aprovado',
           textClass: 'text-emerald-700 dark:text-emerald-300',
@@ -95,6 +119,26 @@ export function OrcamentoCard({
           };
 
   const StatusIcon = statusConfig.Icon;
+  const pagamentoStatus: PagamentoStatus = orcamento.pagamento_status || 'pendente';
+
+  const pagamentoBadge =
+    pagamentoStatus === 'pago'
+      ? {
+          label: 'Pago',
+          classes:
+            'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800/70 text-emerald-700 dark:text-emerald-300',
+        }
+      : pagamentoStatus === 'parcial'
+        ? {
+            label: 'Parcial',
+            classes:
+              'bg-sky-50 dark:bg-sky-950/50 border-sky-200 dark:border-sky-800/70 text-sky-700 dark:text-sky-300',
+          }
+        : {
+            label: 'Pag. pendente',
+            classes:
+              'bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-800/70 text-amber-700 dark:text-amber-300',
+          };
 
   const handleCopiarLink = async () => {
     try {
@@ -134,6 +178,14 @@ export function OrcamentoCard({
               <StatusIcon className="w-3.5 h-3.5" />
               <span>{statusConfig.label}</span>
             </span>
+            {orcamento.status === 'aprovado' && (
+              <span
+                className={`inline-flex items-center gap-1 font-semibold px-2 py-0.5 rounded-lg border ${pagamentoBadge.classes}`}
+              >
+                <Wallet className="w-3 h-3" />
+                <span>{pagamentoBadge.label}</span>
+              </span>
+            )}
           </div>
 
           <h3 className="text-lg font-bold text-[#111827] dark:text-slate-100 truncate">
@@ -153,64 +205,92 @@ export function OrcamentoCard({
 
         <div className="flex flex-col sm:flex-row sm:items-center justify-between lg:justify-end gap-3 lg:shrink-0">
           <div className="sm:text-right sm:mr-2">
-            <div className="text-xs text-slate-500 dark:text-slate-400">Valor total</div>
+            <div className="text-xs text-slate-500 dark:text-slate-400">
+              {ehRascunho ? 'Total parcial' : 'Valor total'}
+            </div>
             <div className="text-xl sm:text-2xl font-bold text-[#111827] dark:text-slate-100 tabular-nums">
-              {formatCurrency(orcamento.valor_total)}
+              {formatCurrency(orcamento.total)}
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <a
-              href={whatsappUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label={`Reenviar orçamento de ${orcamento.cliente_nome} no WhatsApp`}
-              title="Reenviar no WhatsApp"
-              className="min-h-[48px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
-            >
-              <MessageCircle className="w-4 h-4 shrink-0" />
-              <span>WhatsApp</span>
-            </a>
+            {ehRascunho ? (
+              <button
+                type="button"
+                onClick={() => onContinuarRascunho?.(orcamento)}
+                className="flex-1 sm:flex-none min-h-[48px] px-4 rounded-xl bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <FileEdit className="w-4 h-4 shrink-0" />
+                <span>
+                  Continuar (Etapa {Math.min(4, Math.max(1, orcamento.etapa_atual || 2))}/4)
+                </span>
+              </button>
+            ) : (
+              <>
+                <a
+                  href={whatsappUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label={`Reenviar orçamento de ${orcamento.cliente_nome} no WhatsApp`}
+                  title="Reenviar no WhatsApp"
+                  className="min-h-[48px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                >
+                  <MessageCircle className="w-4 h-4 shrink-0" />
+                  <span>WhatsApp</span>
+                </a>
 
-            <button
-              type="button"
-              onClick={handleCopiarLink}
-              aria-label={`Copiar link do orçamento de ${orcamento.cliente_nome}`}
-              title="Copiar link público"
-              className="min-h-[48px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-            >
-              {copiado ? (
-                <>
-                  <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                  <span>Copiado</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="w-4 h-4 shrink-0" />
-                  <span className="hidden sm:inline">Link</span>
-                </>
-              )}
-            </button>
+                <button
+                  type="button"
+                  onClick={handleCopiarLink}
+                  aria-label={`Copiar link do orçamento de ${orcamento.cliente_nome}`}
+                  title="Copiar link público"
+                  className="min-h-[48px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  {copiado ? (
+                    <>
+                      <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                      <span>Copiado</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-4 h-4 shrink-0" />
+                      <span className="hidden sm:inline">Link</span>
+                    </>
+                  )}
+                </button>
 
-            <button
-              type="button"
-              onClick={() => onDuplicarOrcamento(orcamento)}
-              aria-label={`Duplicar orçamento de ${orcamento.cliente_nome}`}
-              title="Duplicar orçamento"
-              className="min-h-[48px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <CopyPlus className="w-4 h-4 shrink-0" />
-              <span className="hidden sm:inline">Duplicar</span>
-            </button>
+                <button
+                  type="button"
+                  onClick={() => onDuplicarOrcamento(orcamento)}
+                  aria-label={`Duplicar orçamento de ${orcamento.cliente_nome}`}
+                  title="Duplicar orçamento"
+                  className="min-h-[48px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <CopyPlus className="w-4 h-4 shrink-0" />
+                  <span className="hidden sm:inline">Duplicar</span>
+                </button>
 
-            <button
-              type="button"
-              onClick={() => onAbrirOrcamento(orcamento)}
-              className="flex-1 sm:flex-none min-h-[48px] px-4 rounded-xl bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <Eye className="w-4 h-4 shrink-0" />
-              <span>Abrir / PDF</span>
-            </button>
+                <button
+                  type="button"
+                  onClick={() => setPdfPreviewAberto(true)}
+                  aria-label={`Exportar PDF do orçamento de ${orcamento.cliente_nome}`}
+                  title="Exportar PDF"
+                  className="min-h-[48px] px-3.5 rounded-xl bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <FileDown className="w-4 h-4 shrink-0" />
+                  <span>Exportar PDF</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onAbrirOrcamento(orcamento)}
+                  className="min-h-[48px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Eye className="w-4 h-4 shrink-0" />
+                  <span>Detalhes</span>
+                </button>
+              </>
+            )}
 
             {confirmandoExclusao ? (
               <div className="flex items-center gap-1.5">
@@ -246,37 +326,78 @@ export function OrcamentoCard({
       </div>
 
       {orcamento.status === 'aprovado' && (
-        <div className="mt-4 pt-3.5 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2 text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-300">
-            <PackageCheck className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
-            <span>Quem compra os materiais?</span>
+        <div className="mt-4 pt-3.5 border-t border-slate-100 dark:border-slate-800 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2 text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-300">
+              <Wallet className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+              <span>Status do pagamento</span>
+            </div>
+            <div className="grid grid-cols-3 sm:flex items-center gap-1.5">
+              {(
+                [
+                  {id: 'pendente', label: 'Pendente', activeClass: 'bg-amber-600 border-amber-600 text-white'},
+                  {id: 'parcial', label: 'Parcial', activeClass: 'bg-sky-600 border-sky-600 text-white'},
+                  {id: 'pago', label: 'Pago', activeClass: 'bg-emerald-600 border-emerald-600 text-white'},
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => onAtualizarPagamentoStatus(orcamento.id, opt.id)}
+                  className={`min-h-[42px] px-3.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                    pagamentoStatus === opt.id
+                      ? opt.activeClass
+                      : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           </div>
-          <div className="grid grid-cols-2 sm:flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => onAtualizarResponsavelMateriais(orcamento.id, 'profissional')}
-              className={`min-h-[44px] px-4 rounded-xl border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                orcamento.responsavel_materiais === 'profissional'
-                  ? 'bg-teal-700 dark:bg-teal-600 border-teal-700 dark:border-teal-600 text-white'
-                  : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
-              }`}
-            >
-              Profissional
-            </button>
-            <button
-              type="button"
-              onClick={() => onAtualizarResponsavelMateriais(orcamento.id, 'cliente')}
-              className={`min-h-[44px] px-4 rounded-xl border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                orcamento.responsavel_materiais === 'cliente'
-                  ? 'bg-teal-700 dark:bg-teal-600 border-teal-700 dark:border-teal-600 text-white'
-                  : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
-              }`}
-            >
-              Cliente
-            </button>
+
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-2.5 border-t border-slate-100/80 dark:border-slate-800/80">
+            <div className="flex items-center gap-2 text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-300">
+              <PackageCheck className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+              <span>Quem compra os materiais?</span>
+            </div>
+            <div className="grid grid-cols-2 sm:flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => onAtualizarResponsavelMateriais(orcamento.id, 'profissional')}
+                className={`min-h-[42px] px-4 rounded-xl border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  orcamento.responsavel_materiais === 'profissional'
+                    ? 'bg-teal-700 dark:bg-teal-600 border-teal-700 dark:border-teal-600 text-white'
+                    : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                }`}
+              >
+                Profissional
+              </button>
+              <button
+                type="button"
+                onClick={() => onAtualizarResponsavelMateriais(orcamento.id, 'cliente')}
+                className={`min-h-[42px] px-4 rounded-xl border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  orcamento.responsavel_materiais === 'cliente'
+                    ? 'bg-teal-700 dark:bg-teal-600 border-teal-700 dark:border-teal-600 text-white'
+                    : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                }`}
+              >
+                Cliente
+              </button>
+            </div>
           </div>
         </div>
       )}
+
+      <PdfPreviewModal
+        aberto={pdfPreviewAberto}
+        orcamento={orcamento}
+        itens={orcamento.itens_orcamento || []}
+        perfil={perfil}
+        categorias={categorias}
+        formasPagamento={formasPagamento}
+        onClose={() => setPdfPreviewAberto(false)}
+      />
     </article>
   );
 }
@@ -285,14 +406,21 @@ interface OrcamentosListViewProps {
   orcamentos: Orcamento[];
   perfil: Perfil | null;
   categorias: Categoria[];
+  formasPagamento?: FormaPagamento[];
   carregando: boolean;
+  filtroInicial?: 'todos' | StatusOrcamento;
   onNovoOrcamento: () => void;
   onAbrirOrcamento: (orcamento: Orcamento) => void;
   onDuplicarOrcamento: (orcamento: Orcamento) => void;
+  onContinuarRascunho: (orcamento: Orcamento) => void;
   onExcluirOrcamento: (orcamentoId: string) => Promise<void>;
   onAtualizarResponsavelMateriais: (
     orcamentoId: string,
     responsavel: ResponsavelMateriais,
+  ) => Promise<void>;
+  onAtualizarPagamentoStatus: (
+    orcamentoId: string,
+    status: PagamentoStatus,
   ) => Promise<void>;
 }
 
@@ -300,29 +428,42 @@ export function OrcamentosListView({
   orcamentos,
   perfil,
   categorias,
+  formasPagamento = [],
   carregando,
+  filtroInicial = 'todos',
   onNovoOrcamento,
   onAbrirOrcamento,
   onDuplicarOrcamento,
+  onContinuarRascunho,
   onExcluirOrcamento,
   onAtualizarResponsavelMateriais,
+  onAtualizarPagamentoStatus,
 }: OrcamentosListViewProps) {
-  const [filtroStatus, setFiltroStatus] = useState<'todos' | StatusOrcamento>('todos');
+  const [filtroStatus, setFiltroStatus] = useState<'todos' | StatusOrcamento>(filtroInicial);
   const [busca, setBusca] = useState('');
+
+  useEffect(() => {
+    setFiltroStatus(filtroInicial);
+  }, [filtroInicial]);
 
   const contadores = useMemo(() => {
     return {
-      todos: orcamentos.length,
+      todos: orcamentos.filter((o) => o.status !== 'rascunho').length,
       pendente: orcamentos.filter((o) => o.status === 'pendente').length,
       aprovado: orcamentos.filter((o) => o.status === 'aprovado').length,
       recusado: orcamentos.filter((o) => o.status === 'recusado').length,
+      rascunho: orcamentos.filter((o) => o.status === 'rascunho').length,
     };
   }, [orcamentos]);
 
   const orcamentosFiltrados = useMemo(() => {
     const termo = busca.trim().toLowerCase();
     return orcamentos.filter((orc) => {
-      if (filtroStatus !== 'todos' && orc.status !== filtroStatus) return false;
+      if (filtroStatus === 'todos') {
+        if (orc.status === 'rascunho') return false;
+      } else if (orc.status !== filtroStatus) {
+        return false;
+      }
       if (!termo) return true;
       const nomeCat = formatarCategoriasDoOrcamentoTexto(
         orc.categoria,
@@ -371,6 +512,7 @@ export function OrcamentosListView({
           {(
             [
               {id: 'todos', label: 'Todos', count: contadores.todos},
+              {id: 'rascunho', label: 'Rascunhos', count: contadores.rascunho},
               {id: 'pendente', label: 'Pendentes', count: contadores.pendente},
               {id: 'aprovado', label: 'Aprovados', count: contadores.aprovado},
               {id: 'recusado', label: 'Recusados', count: contadores.recusado},
@@ -479,10 +621,13 @@ export function OrcamentosListView({
               orcamento={orc}
               perfil={perfil}
               categorias={categorias}
+              formasPagamento={formasPagamento}
               onAbrirOrcamento={onAbrirOrcamento}
               onDuplicarOrcamento={onDuplicarOrcamento}
+              onContinuarRascunho={onContinuarRascunho}
               onExcluirOrcamento={onExcluirOrcamento}
               onAtualizarResponsavelMateriais={onAtualizarResponsavelMateriais}
+              onAtualizarPagamentoStatus={onAtualizarPagamentoStatus}
             />
           ))}
         </div>

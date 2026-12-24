@@ -1,4 +1,8 @@
-import {formatCurrency, formatNumber} from './format';
+import {
+  formatarQuantidadeComUnidade,
+  formatItemCalculo,
+  formatSubtotalMateriais,
+} from './format';
 import type {ItemOrcamento} from '../types/orcamento';
 
 export function formatMaterialsTextList(
@@ -9,28 +13,23 @@ export function formatMaterialsTextList(
   nomesCategorias?: Record<string, string>,
 ): string {
   const materiais = itens.filter((i) => i.tipo === 'material');
+  let qtdComPreco = 0;
+  let qtdSemPreco = 0;
   const totalMateriais = materiais.reduce((acc, item) => {
-    if (item.preco_unitario === null || item.preco_unitario === undefined) return acc;
-    const sub =
-      item.subtotal !== null && item.subtotal !== undefined
-        ? Number(item.subtotal)
-        : Number(item.quantidade || 0) * Number(item.preco_unitario || 0);
-    return acc + sub;
+    if (item.preco_unitario === null || item.preco_unitario === undefined) {
+      qtdSemPreco += 1;
+      return acc;
+    }
+    qtdComPreco += 1;
+    return acc + Number(item.quantidade || 0) * Number(item.preco_unitario || 0);
   }, 0);
 
   const formatLinha = (item: ItemOrcamento, index: number) => {
-    const qtd = formatNumber(item.quantidade, item.quantidade % 1 === 0 ? 0 : 2);
     if (!mostrarPrecos) {
-      return `${index + 1}. ${item.descricao} — ${qtd} ${item.unidade}`;
+      return `${index + 1}. ${item.descricao} — ${formatarQuantidadeComUnidade(item.quantidade, item.unidade)}`;
     }
-    if (item.preco_unitario === null || item.preco_unitario === undefined) {
-      return `${index + 1}. ${item.descricao} — ${qtd} ${item.unidade} · preço a consultar`;
-    }
-    const sub =
-      item.subtotal !== null && item.subtotal !== undefined
-        ? Number(item.subtotal)
-        : Number(item.quantidade || 0) * Number(item.preco_unitario || 0);
-    return `${index + 1}. ${item.descricao} — ${qtd} ${item.unidade} × ${formatCurrency(item.preco_unitario)} = ${formatCurrency(sub)}`;
+    const calc = formatItemCalculo(item.quantidade, item.unidade, item.preco_unitario);
+    return `${index + 1}. ${item.descricao} — ${calc.contaCompleta}`;
   };
 
   const categoriasPresentes = Array.from(
@@ -70,8 +69,11 @@ export function formatMaterialsTextList(
   ];
 
   if (mostrarPrecos) {
+    const subInfo = formatSubtotalMateriais(totalMateriais, qtdComPreco, qtdSemPreco);
     linhas.push(`----------------------------------------`);
-    linhas.push(`Total dos materiais com preço: ${formatCurrency(totalMateriais)}`);
+    linhas.push(
+      `Total dos materiais: ${subInfo.texto}${subInfo.complemento ? ` (${subInfo.complemento})` : ''}`,
+    );
   }
 
   return linhas.join('\n');
